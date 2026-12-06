@@ -576,7 +576,7 @@ func (uc *walletUsecase) InitiateCryptoWithdrawal(ctx context.Context, userID st
 		chain = "ethereum"
 		amountStr = fmt.Sprintf("%.18f", float64(req.Amount)/1_000_000_000_000_000_000.0)
 	} else {
-		return nil, errors.New("unsupported crypto currency")
+		return nil, wallet.ErrUnsupportedCurrency
 	}
 
 	var txDebit *wallet.Transaction

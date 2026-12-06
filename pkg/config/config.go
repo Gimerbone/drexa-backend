@@ -138,6 +138,9 @@ func Load() *Config {
 
 	viper.SetDefault("APP_PORT", ":8080")
 	viper.SetDefault("APP_ENV", "development")
+	// Demo money unless DEMO_MODE=false is set explicitly: real Stripe charges and
+	// on-chain withdrawals must be opted into, never reached by a missing variable.
+	viper.SetDefault("DEMO_MODE", true)
 	viper.SetDefault("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
 	viper.SetDefault("DB_MAX_IDLE_CONNS", 10)
 	viper.SetDefault("DB_MAX_OPEN_CONNS", 100)

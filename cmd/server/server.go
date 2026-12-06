@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -290,16 +292,10 @@ func (a *p2pWalletAdapter) DebitBalance(ctx context.Context, userID, currency st
 			return err
 		}
 		// Convert float64 amount to int64 based on currency decimals (e.g. 10^18 for ETH)
-		var amt int64
-		if currency == string(wallet.CurrencyETH) {
-			amt = int64(amount * 1_000_000_000_000_000_000.0)
-		} else if currency == string(wallet.CurrencyBTC) {
-			amt = int64(amount * 100_000_000.0)
-		} else {
-			amt = int64(amount * 10_000.0) // fallback for others
-		}
+		// Same scale as spot trading (order.SmallestUnitFactor); rounded, not truncated.
+		amt := int64(math.Round(amount * float64(order.SmallestUnitFactor(currency))))
 
-		if wLock.Balance < amt {
+		if wLock.Available() < amt { // locked funds back open orders and withdrawals
 			return p2p.ErrInsufficientFunds
 		}
 
@@ -352,14 +348,8 @@ func (a *p2pWalletAdapter) CreditBalance(ctx context.Context, userID, currency s
 		if err != nil {
 			return err
 		}
-		var amt int64
-		if currency == string(wallet.CurrencyETH) {
-			amt = int64(amount * 1_000_000_000_000_000_000.0)
-		} else if currency == string(wallet.CurrencyBTC) {
-			amt = int64(amount * 100_000_000.0)
-		} else {
-			amt = int64(amount * 10_000.0) // fallback for others
-		}
+		// Same scale as spot trading (order.SmallestUnitFactor); rounded, not truncated.
+		amt := int64(math.Round(amount * float64(order.SmallestUnitFactor(currency))))
 
 		newBal := wLock.Balance + amt
 		if err := a.walletRepo.UpdateBalance(ctx, wLock.WalletID, newBal); err != nil {
@@ -506,6 +496,14 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	// keys, so every crypto balance is demo money (like the Stripe test mode).
 	var cryptoProvider wallet.CryptoProvider = walletSvc.NewTatumService(cfg.Tatum, "https://api.tatum.io")
 	if cfg.App.DemoMode {
+		// Demo money only: a live Stripe key would take real card payments for demo balances.
+		if strings.HasPrefix(cfg.Stripe.SecretKey, "sk_live_") || strings.HasPrefix(cfg.Stripe.SecretKey, "rk_live_") {
+			log.Fatal().Msg("DEMO_MODE is on but STRIPE_SECRET_KEY is a live key: refusing to start")
+		}
+		// ...and no wallet signing keys, so nothing in a demo can move real coins.
+		if cfg.Tatum.BTCPrivateKey != "" || cfg.Tatum.ETHPrivateKey != "" {
+			log.Fatal().Msg("DEMO_MODE is on but BTC/ETH master private keys are set: refusing to start")
+		}
 		cryptoProvider = walletSvc.NewDemoCryptoProvider()
 		log.Warn().Msg("DEMO_MODE: crypto deposits and withdrawals are simulated")
 	}

@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"net/http"
+	"net/mail"
 	"strings"
 )
 
@@ -88,6 +89,16 @@ func HandleRegister(u AuthUsecase) http.HandlerFunc {
 		var req RegisterRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			sendJSON(w, http.StatusBadRequest, MessageResponse{Error: "invalid input"})
+			return
+		}
+
+		req.Email = strings.TrimSpace(req.Email)
+		if addr, err := mail.ParseAddress(req.Email); err != nil || addr.Address != req.Email {
+			sendJSON(w, http.StatusBadRequest, MessageResponse{Error: "a valid email address is required"})
+			return
+		}
+		if len(req.Password) < 8 {
+			sendJSON(w, http.StatusBadRequest, MessageResponse{Error: "password must be at least 8 characters"})
 			return
 		}
 

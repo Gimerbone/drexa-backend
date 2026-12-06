@@ -39,8 +39,12 @@ services:
 
   cloudflared:
     image: cloudflare/cloudflared:latest
+    # Off by default: only `docker compose --profile tunnel up` exposes this stack publicly.
+    profiles: ["tunnel"]
     restart: unless-stopped
-    command: tunnel --no-autoupdate run --token eyJhIjoiM2RiMWFmZjlhYWIxYjZlMDA3MmM4MTRjMDNjMGY3MzgiLCJ0IjoiNzZhYWY3MjEtMWEzMy00N2I0LWIwYWYtMjlhNjg4MDYwY2VhIiwicyI6Ik5UUXpaRGs1WWpNdFlXUXdaUzAwTkdSaExUaGtNMll0WVRjMFl6ZGhOVFkxWW1GaiJ9
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
       - nginx
 

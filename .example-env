@@ -66,9 +66,10 @@ STRIPE_WEBHOOK_SECRET=whsec_xxx
 # =========================
 # Tatum — crypto custody
 # =========================
-# true = simulated crypto: fake demo-… addresses, withdrawals move demo balances only,
-# no Tatum calls, no keys needed (the Tatum settings below are then ignored).
-DEMO_MODE=false
+# true (the default) = simulated crypto: fake demo-… addresses, withdrawals move demo
+# balances only, no Tatum calls. Demo mode refuses to start with a live Stripe key or
+# BTC/ETH master private keys set. Real money needs DEMO_MODE=false explicitly.
+DEMO_MODE=true
 TATUM_ENV=testnet                      # testnet | mainnet
 TATUM_API_KEY_TESTNET=
 TATUM_API_KEY_MAINNET=
@@ -109,3 +110,6 @@ ESCROW_RPC_URL=
 ESCROW_CHAIN_ID=0
 ESCROW_PRIVATE_KEY=
 ESCROW_CONTRACT_ADDRESS=
+
+# Cloudflare tunnel for `docker compose --profile tunnel up` (public URL for webhooks)
+CLOUDFLARE_TUNNEL_TOKEN=

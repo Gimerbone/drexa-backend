@@ -205,6 +205,10 @@ type Repository interface {
 	ListAdsBySeller(ctx context.Context, sellerID string) ([]P2PAdvertisement, error)
 	UpdateAd(ctx context.Context, ad *P2PAdvertisement) error
 	UpdateAdStatus(ctx context.Context, id string, status AdvertisementStatus) error
+	// CancelAd cancels an active or paused ad and zeroes its remaining amount in one
+	// locked step, returning the ad as it was before (ErrInvalidState if it was not
+	// cancellable), so the caller refunds the remainder exactly once.
+	CancelAd(ctx context.Context, id string) (*P2PAdvertisement, error)
 
 	// Orders
 	CreateOrder(ctx context.Context, o *P2POrder) error

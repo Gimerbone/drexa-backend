@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -480,7 +481,14 @@ func HandleCryptoWithdrawal(uc WalletUsecase) http.HandlerFunc {
 
 		tx, err := uc.InitiateCryptoWithdrawal(r.Context(), claims.UserID, &req)
 		if err != nil {
-			sendJSON(w, http.StatusInternalServerError, MessageResponse{Error: err.Error()})
+			switch {
+			case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrUnsupportedCurrency):
+				sendJSON(w, http.StatusBadRequest, MessageResponse{Error: err.Error()})
+			case errors.Is(err, ErrInsufficientBalance):
+				sendJSON(w, http.StatusUnprocessableEntity, MessageResponse{Error: err.Error()})
+			default:
+				sendJSON(w, http.StatusInternalServerError, MessageResponse{Error: err.Error()})
+			}
 			return
 		}
 

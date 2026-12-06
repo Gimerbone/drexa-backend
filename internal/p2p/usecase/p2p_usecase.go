@@ -6,16 +6,21 @@ package usecase
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"drexa/internal/p2p"
 )
 
 // service implements both p2p.Usecase and p2p.AdminUsecase.
+// P2P orders settle on the internal ledger when they are created, so the paid /
+// release / cancel / dispute steps of the old escrow flow have nothing to act on.
+var errInstantSettlement = fmt.Errorf("%w: P2P orders settle instantly on the internal ledger", p2p.ErrInvalidState)
+
 type service struct {
 	repo           p2p.Repository
 	confirmTimeout time.Duration
@@ -130,8 +135,9 @@ func (s *service) MyAds(ctx context.Context, sellerID string) ([]p2p.P2PAdvertis
 }
 
 func (s *service) SetAdStatus(ctx context.Context, sellerID, adID string, status p2p.AdvertisementStatus) error {
+	// "completed" is set by the last fill, never by hand: it would strand the funds the ad holds.
 	switch status {
-	case p2p.AdStatusActive, p2p.AdStatusPaused, p2p.AdStatusCompleted, p2p.AdStatusCancelled:
+	case p2p.AdStatusActive, p2p.AdStatusPaused, p2p.AdStatusCancelled:
 	default:
 		return p2p.ErrInvalidInput
 	}
@@ -143,24 +149,31 @@ func (s *service) SetAdStatus(ctx context.Context, sellerID, adID string, status
 		return p2p.ErrForbidden
 	}
 
-	if status == p2p.AdStatusCancelled && ad.Status != p2p.AdStatusCancelled && ad.Status != p2p.AdStatusCompleted {
-		if ad.RemainingAmount > 0 {
-			parts := strings.Split(ad.PairID, "_")
-			baseCurrency := parts[0]
-			quoteCurrency := parts[1]
-
-			if ad.Type == p2p.AdTypeBuy {
-				totalQuote := ad.RemainingAmount * ad.Price
-				_ = s.walletSvc.CreditBalance(ctx, sellerID, quoteCurrency, totalQuote, adID, "P2P Buy Ad Cancelled Refund")
-			} else {
-				_ = s.walletSvc.CreditBalance(ctx, sellerID, baseCurrency, ad.RemainingAmount, adID, "P2P Sell Ad Cancelled Refund")
+	if status == p2p.AdStatusCancelled {
+		// Mark the ad cancelled first, then refund what it still holds. The other order
+		// (refund, then save) refunded again on every retry whenever the save failed.
+		before, err := s.repo.CancelAd(ctx, adID)
+		if err != nil {
+			return err
+		}
+		if before.RemainingAmount > 0 {
+			parts := strings.Split(before.PairID, "_")
+			currency, amount, memo := parts[0], before.RemainingAmount, "P2P Sell Ad Cancelled Refund"
+			if before.Type == p2p.AdTypeBuy {
+				currency, amount, memo = parts[1], before.RemainingAmount*before.Price, "P2P Buy Ad Cancelled Refund"
+			}
+			if err := s.walletSvc.CreditBalance(ctx, sellerID, currency, amount, adID, memo); err != nil {
+				log.Ctx(ctx).Error().Err(err).Str("ad", adID).Str("currency", currency).Float64("amount", amount).
+					Msg("p2p: ad cancelled but the refund failed; credit it manually")
+				return err
 			}
 		}
-		ad.RemainingAmount = 0
-		ad.Status = p2p.AdStatusCancelled
-		return s.repo.UpdateAd(ctx, ad)
+		return nil
 	}
 
+	if ad.Status != p2p.AdStatusActive && ad.Status != p2p.AdStatusPaused {
+		return p2p.ErrInvalidState // cancelled and completed ads are final
+	}
 	return s.repo.UpdateAdStatus(ctx, adID, status)
 }
 
@@ -276,15 +289,15 @@ func (s *service) CreateOrder(ctx context.Context, takerID string, in p2p.Create
 }
 
 func (s *service) MarkPaid(ctx context.Context, userID, orderID string, proofURL *string) (*p2p.P2POrder, error) {
-	return nil, errors.New("not applicable for atomic internal swaps")
+	return nil, errInstantSettlement
 }
 
 func (s *service) ReleaseOrder(ctx context.Context, userID, orderID string) (*p2p.P2POrder, error) {
-	return nil, errors.New("not applicable for atomic internal swaps")
+	return nil, errInstantSettlement
 }
 
 func (s *service) CancelOrder(ctx context.Context, userID, orderID string) (*p2p.P2POrder, error) {
-	return nil, errors.New("not applicable for atomic internal swaps")
+	return nil, errInstantSettlement
 }
 
 func (s *service) GetOrder(ctx context.Context, userID, orderID string) (*p2p.P2POrder, error) {
@@ -315,7 +328,7 @@ func (s *service) EscrowInfo(ctx context.Context, userID, orderID string) (p2p.O
 // ─── Disputes ────────────────────────────────────────────────────────────────
 
 func (s *service) OpenDispute(ctx context.Context, userID, orderID string, in p2p.OpenDisputeInput) (*p2p.P2PDispute, error) {
-	return nil, errors.New("not applicable for atomic internal swaps")
+	return nil, errInstantSettlement
 }
 
 // ─── Admin ───────────────────────────────────────────────────────────────────
@@ -325,5 +338,5 @@ func (s *service) ListOpenDisputes(ctx context.Context) ([]p2p.P2PDispute, error
 }
 
 func (s *service) ResolveDispute(ctx context.Context, adminID, disputeID string, releaseToBuyer bool, resolution string) (*p2p.P2PDispute, error) {
-	return nil, errors.New("not applicable for atomic internal swaps")
+	return nil, errInstantSettlement
 }

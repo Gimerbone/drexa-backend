@@ -30,6 +30,10 @@ func isFiatRail(coin string) bool {
 	return coin == "USD"
 }
 
+// SmallestUnitFactor is smallestUnitFactor for callers outside the package (the P2P
+// wallet adapter), so every ledger write uses one scale per currency.
+func SmallestUnitFactor(currency string) int64 { return smallestUnitFactor(currency) }
+
 // smallestUnitFactor returns how many of the currency's base units equal one
 // whole unit. Used to convert float order amounts into the int64 stored by wallets.
 func smallestUnitFactor(currency string) int64 {
