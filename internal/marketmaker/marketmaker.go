@@ -130,28 +130,24 @@ func (b *Bot) quote(ctx context.Context) {
 	}
 }
 
-// requote cancels the house's previous resting orders for a pair and posts fresh
-// ones around px.
+// requote replaces the house's resting orders for a pair with fresh ones around px.
+//
+// Each new quote is placed before the one it replaces is cancelled, so a side of the
+// book is never empty: cancelling first left a gap (two top-ups and two DB-backed
+// placements long) every 5s, and market orders arriving in it found no liquidity and
+// were cancelled unfilled. A new bid that crosses last round's ask is resolved by the
+// engine's self-trade prevention (the resting house order is cancelled).
 func (b *Bot) requote(ctx context.Context, pairID string, px float64) {
 	base, _, ok := strings.Cut(pairID, "_")
 	if !ok {
 		return
 	}
 
-	// Cancel last round's quotes (ignore errors: they may have filled or expired).
-	if prev, ok := b.resting[pairID]; ok {
-		for _, oid := range prev {
-			if oid != "" {
-				_, _ = b.orders.CancelOrder(ctx, b.houseID, oid)
-			}
-		}
-		delete(b.resting, pairID)
-	}
-
-	// Size each side to the target USDT notional, clamped so the base-coin
-	// amount can't overflow int64 at its smallest-unit scale.
+	// Size each side to the target USDT notional, clamped so the base-coin amount
+	// can't overflow int64 at its smallest-unit scale. Half the cap, because the old
+	// and the new quote are both locked for a moment.
 	qty := b.notional / px
-	if cap := maxQty(base); qty > cap {
+	if cap := maxQty(base) / 2; qty > cap {
 		qty = cap
 	}
 	if qty <= 0 {
@@ -169,22 +165,27 @@ func (b *Bot) requote(ctx context.Context, pairID string, px float64) {
 		return
 	}
 
-	buyPx := px * (1 - b.spread)
-	sellPx := px * (1 + b.spread)
-
+	prev := b.resting[pairID] // zero value when there is none
 	var slot [2]string
-	if o, err := b.place(ctx, pairID, order.SideBuy, qty, buyPx); err != nil {
-		b.logPlaceErr(err, pairID, order.SideBuy)
-	} else {
-		slot[0] = o.OrderID
-	}
-	if o, err := b.place(ctx, pairID, order.SideSell, qty, sellPx); err != nil {
-		b.logPlaceErr(err, pairID, order.SideSell)
-	} else {
-		slot[1] = o.OrderID
+	for i, side := range [2]order.OrderSide{order.SideBuy, order.SideSell} {
+		price := px * (1 - b.spread)
+		if side == order.SideSell {
+			price = px * (1 + b.spread)
+		}
+		if o, err := b.place(ctx, pairID, side, qty, price); err != nil {
+			b.logPlaceErr(err, pairID, side)
+		} else {
+			slot[i] = o.OrderID
+		}
+		// Errors ignored: the old quote may have filled, expired or been self-trade cancelled.
+		if prev[i] != "" {
+			_, _ = b.orders.CancelOrder(ctx, b.houseID, prev[i])
+		}
 	}
 	if slot[0] != "" || slot[1] != "" {
 		b.resting[pairID] = slot
+	} else {
+		delete(b.resting, pairID)
 	}
 }
 

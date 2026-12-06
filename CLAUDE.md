@@ -1,215 +1,169 @@
 # Drexa Backend — Context
 
-> **This repository contains only the Go backend service.**
+> This repository contains only the Go backend. The Next.js frontend lives in `../drexa-frontend`.
+> Last reviewed against the code: 2026-12-06.
 
-## Key Technical Decisions
+## What it is
 
-- **Architecture**: Modular Monolith — satu binary, domain dipisah ketat di `internal/`, siap di-extract ke microservice nanti
-- **Language**: Go
-- **Auth**: Custom email/password auth, JWT access token (15m) + opaque refresh token (7d, stored hashed in PG); no Firebase
-- **Database**: PostgreSQL (primary), golang-migrate untuk versioned migrations; no MySQL, no Redis
-- **Cache**: In-memory Go (price cache, rate limiting, order book); PostgreSQL (OTP, token blacklist, idempotency keys)
-- **Config**: Viper + godotenv, single `.env` file, secrets via env injection
-- **Logging**: zerolog structured logging, request ID propagation
-- **Market data**: Binance WS / CoinGecko API — TIDAK dipakai langsung sebagai harga eksekusi
-- **Custody model**: Pooled/custodial. Master wallet (HD keys in `.env`) derives a deposit address per user (crypto); fiat (USD) deposits land via Stripe. Deposits credit the internal ledger; trades only move ledger balances; withdrawals debit the ledger then pay out externally.
-- **Payments**:
-  - **Deposits (pay-in)**: Stripe — `StripePaymentService` (`PaymentIntent` / Checkout). Crypto deposits via Tatum HD wallet per user.
-  - **Withdrawals (pay-out)**: PayPal Payouts — `PayPalDisbursementService` (OAuth2 client-credentials + `/v1/payments/payouts`), recipient by PayPal email. Falls back to `NullDisbursementService` when `PAYPAL_*` unset. Crypto withdrawals via Tatum.
-  - Deposit provider (Stripe) and payout provider (PayPal) are separate interfaces: `wallet.PaymentService` (pay-in) vs `wallet.DisbursementService` (pay-out).
-- **Notifications**: Twilio (SMS), SendGrid (email)
-- **KYC**: `internal/kyc/` domain — Submission state machine (pending → approved/rejected); narrow `kyc.UserService` adapter prevents circular import with auth; mock provider
-- **2FA**: TOTP (pquerna/otp); setup/enable/disable via protected endpoints; login returns challenge_token when 2FA enabled; challenge token has Scope="2fa_challenge" and is rejected by JWTMiddleware
-- **RBAC**: RequireRole middleware + RequireKycLevel(minLevel) middleware in auth/middleware.go
-- **Deployment**: Local only — single instance, jalankan dengan `go run ./cmd/server`
+Crypto spot exchange + P2P marketplace API: auth/KYC, custodial wallets (USD via Stripe,
+crypto via Tatum), an in-memory matching engine with a house market maker, and a
+real-time market WebSocket.
 
----
+## Architecture
 
-## Class Diagram Entities (canonical)
+- **Modular monolith** — one binary (`cmd/server`). Domains live in `internal/<domain>/`
+  with `domain.go` (types + interfaces), `handler.go`, `usecase/`, `repository/`, `service/`.
+- **Domains never import each other.** `cmd/server/server.go` wires them with small adapters
+  (`orderWalletAdapter`, `p2pWalletAdapter`, `kycUserServiceAdapter`, `depthSourceAdapter`, …).
+- **Routing:** stdlib `net/http.ServeMux` with method patterns, all in `cmd/server/routes.go`.
+  Middleware: CORS → request ID → per-route `JWTMiddleware` / `RequireRole`.
+- **State that lives in memory** (and is lost on restart): order books / matching engine
+  (`internal/matching`, red-black tree in `pkg/redblacktree`), market WebSocket hub,
+  ticker cache, market-maker loop.
 
-| Domain   | Entities |
-|----------|----------|
-| auth     | User, RefreshToken, OTPCode, AuthToken |
-| kyc      | KycSubmission (in `internal/kyc/`) |
-| wallet   | Wallet, LedgerEntry, Transaction, DepositAddress |
-| market   | Coin, TradingPair, PriceSnapshot, Candle |
-| order    | Order, Trade |
-| p2p      | P2PAdvertisement, P2POrder, P2PDispute |
+### ⚠️ Invariants
 
-### User
-`userId, email, phone, passwordHash, tradingPINHash, role(user/merchant/admin), kycLevel(int), twoFAEnabled, twoFASecret, createdAt, updatedAt`
+1. **Run exactly one instance.** Two processes = two independent order books and two market makers.
+   The K8s Deployment is `replicas: 1` + `strategy: Recreate` for this reason.
+2. **Startup cancels every open order** (`orderService.CleanupOpenOrders`) and releases locked
+   balances, because the in-memory book is empty after a restart. Any restart/deploy does this.
+3. **House account** `00000000-0000-0000-0000-000000000001` is created on startup and its balances
+   are topped up synthetically (`houseTreasury`). It is not backed by real deposits.
 
-### KycSubmission
-`submissionId, userId, status(pending/approved/rejected), fullName, idNumber(encrypted NIK), idType, fileUrl, selfieUrl, rejectionReason, submittedAt, reviewedBy, reviewedAt`
+## Tech stack
 
-### Wallet
-`walletId, userId, walletAddress, currency, availableBalance, lockedBalance, createdAt`
+| Concern | Choice |
+|---|---|
+| Language | Go 1.26 |
+| DB | PostgreSQL 16 via GORM (pgx); no Redis, no MySQL |
+| Migrations | golang-migrate, embedded (`migrations/embed.go`), auto-run on startup |
+| Config | `pkg/config` — Viper `AutomaticEnv` + optional `.env` (godotenv). Real env vars win. |
+| Auth | JWT HS256 access token (15m) + refresh token (7d, hashed in PG), set as `HttpOnly; Secure; SameSite=None` cookies; bcrypt; TOTP 2FA (pquerna/otp); trading PIN |
+| Logging | zerolog — console in `development`, JSON otherwise; `X-Request-ID` middleware |
+| WebSocket | gorilla/websocket |
+| Payments | stripe-go v78 |
+| Blockchain | go-ethereum (only used by the currently-unwired escrow code) |
 
-### LedgerEntry
-`entryId, walletId, type(debit/credit), amount, currency, refType, refId, description, createdAt`
+## External services
 
-### Transaction
-`transactionId, userId, type(deposit/withdrawal/trade_buy/trade_sell/fee/p2p_escrow/p2p_release), amount, currency, status(pending/confirmed/failed), txHash, fee, createdAt`
+| Service | Purpose | Status in `server.go` |
+|---|---|---|
+| Stripe | USD deposits (PaymentIntent + signed webhook) | ✅ when `STRIPE_SECRET_KEY` set, else null service |
+| Tatum | Per-user crypto deposit addresses (HD xpub), deposit webhooks, crypto withdrawals | ✅ |
+| Binance public data API | 24h tickers (polled → WS), klines proxy (`/market/klines`) | ✅ |
+| Resend → SendGrid fallback | Email OTP / notifications | ✅ Resend if `RESEND_API_KEY` set |
+| Twilio | SMS OTP | ✅ |
+| Google OAuth | `POST /auth/google` — access token checked with Google tokeninfo; its audience must equal `GOOGLE_CLIENT_ID` (unset = Google login refused) | ✅ |
+| PayPal Payouts | USD withdrawals | ❌ code in `wallet/service/paypal_disbursement_service.go`, but server wires `NullDisbursementService` |
+| Didit | Hosted KYC | ❌ code in `kyc/service/didit_service.go`, not wired (handler gets `nil`, no routes) |
+| P2PEscrow.sol (EVM) | On-chain P2P escrow | ❌ removed from wiring; P2P now settles on the internal ledger. Only `ESCROW_CONFIRM_TIMEOUT` is still read (used as the P2P order timeout) |
 
-### Order
-`orderId, userId, pairId, side(buy/sell), type(market/limit), status(pending/open/partially_filled/filled/cancelled), price, quantity, filledQuantity, lockedAmount, fee, createdAt, updatedAt`
+KYC notifications use a mock service.
 
-### Trade
-`tradeId, pairId, makerOrderId, takerOrderId, price, quantity, makerFee, takerFee, executedAt`
+## Project structure
 
-### P2POrder
-`p2pOrderId, advertisementId, buyerId, sellerId, amount, totalIDR, status(created/paid/released/disputed/cancelled), paymentProofUrl, escrowWalletId, createdAt, paidAt, releasedAt, expiredAt`
-
----
-
-## Struktur Project
 ```
-drexa-backend/
-├── cmd/
-│   └── server/
-│       ├── main.go          # entry point
-│       ├── server.go        # wire semua dependencies
-│       └── routes.go        # register semua route
-│
-├── internal/
-│   ├── auth/                # register, login, JWT, 2FA TOTP, trading PIN, phone OTP
-│   │   ├── domain.go        # User, RefreshToken, OTPCode, AuthToken, TwoFASetup + all interfaces
-│   │   ├── handler.go       # HTTP handlers; 2FA: setup/enable/disable/login
-│   │   ├── middleware.go    # JWTMiddleware (rejects scoped tokens), RequireRole, RequireKycLevel
-│   │   ├── usecase/
-│   │   │   └── auth_usecase.go  # register/login/2FA/PIN/OTP
-│   │   ├── repository/
-│   │   │   ├── user_repository.go
-│   │   │   ├── refresh_token_repository.go
-│   │   │   └── otp_repository.go
-│   │   └── service/
-│   │       ├── token_service.go        # GenerateTwoFAChallengeToken (scope="2fa_challenge")
-│   │       ├── otp_service.go          # PG-backed, bcrypt-hashed OTP codes
-│   │       ├── notification_service.go # mock
-│   │       ├── notification_sendgrid.go
-│   │       ├── email_sendgrid.go
-│   │       └── sms_twilio.go
-│   │
-│   ├── kyc/                 # extracted Fase 1.2 — full domain, repo, usecase, handler
-│   │   ├── domain.go        # Submission, UserSnapshot, all kyc interfaces
-│   │   ├── handler.go       # submit, status, admin list/approve/reject
-│   │   ├── repository/
-│   │   │   └── kyc_repository.go
-│   │   ├── service/
-│   │   │   └── notification_service.go  # mock KYC notifications
-│   │   └── usecase/
-│   │       ├── kyc_usecase.go
-│   │       └── admin_kyc_usecase.go
-│   ├── wallet/              # domain.go — full impl in Fase 2
-│   ├── market/              # domain.go — full impl in Fase 3
-│   ├── order/               # domain.go — full impl in Fase 4A
-│   ├── p2p/                 # marketplace: domain/repo/usecase/handler + chain/ (go-ethereum escrow client)
-│   │
-│   └── platform/            # infrastruktur shared, bukan domain bisnis
-│       ├── postgres/        # GORM + pgx connection
-│       ├── migrate/         # golang-migrate runner
-│       └── middleware/      # request ID injection
-│
-├── pkg/                     # reusable, zero domain knowledge
-│   ├── config/              # Viper loader
-│   ├── logger/              # zerolog setup
-│   ├── jwt/                 # sign + verify (HS256)
-│   ├── password/            # bcrypt hash + check
-│   └── apperr/              # typed sentinel errors
-│
-├── migrations/
-│   ├── 000001_auth.{up,down}.sql     # users, refresh_tokens, otp_codes
-│   ├── 000002_kyc.{up,down}.sql      # kyc_submissions
-│   ├── 000003_wallet.{up,down}.sql   # wallets, ledger_entries, transactions, deposit_addresses
-│   ├── 000004_market.{up,down}.sql   # coins, trading_pairs, price_snapshots, candles
-│   ├── 000005_orders.{up,down}.sql   # orders, trades
-│   ├── 000006_p2p.{up,down}.sql      # p2p_advertisements, p2p_orders, p2p_disputes
-│   ├── 000007_checkout.{up,down}.sql # purchases (Stripe managed checkout)
-│   ├── 000008_didit_kyc.{up,down}.sql# didit session columns + processed-events idempotency
-│   ├── 000009_wallet_paypal.{up,down}.sql # withdrawal_requests.paypal_email (PayPal payouts)
-│   └── 000010_p2p_chain.{up,down}.sql # on-chain escrow cols (buyer/seller addr, tx hashes, escrow_state)
-│
-├── contracts/               # Hardhat project: P2PEscrow.sol + ABI/bytecode + deploy
-├── cmd/escrow-deploy/        # deploy P2PEscrow from Go (no Hardhat needed)
-├── .env
-├── go.mod
-└── CLAUDE.md
+cmd/
+  server/            main.go (config → DB → migrate → server), server.go (wiring), routes.go
+  escrow-deploy/     deploys P2PEscrow.sol from Go (escrow currently unused)
+  generate-wallets/  helper to generate Tatum wallets / xpubs
+internal/
+  auth/              register/login/google/refresh/logout, 2FA, PIN, phone OTP, middleware
+  kyc/               submit + status, admin list/approve/reject (Didit code present, unwired)
+  wallet/            balances, transactions, Stripe deposits, withdrawals, transfer, crypto (Tatum)
+  order/             order service, REST handlers, matching adapter, pair repository
+  matching/          in-memory order book + engine (has tests)
+  marketmaker/       house liquidity bot on *_USDT pairs
+  market/            WebSocket hub, order-book feed, Binance ticker feed, klines proxy
+  p2p/               ads, orders, disputes (chain/ = unwired on-chain escrow client)
+  platform/          postgres, migrate, middleware (CORS, request ID)
+  config/, tatum/    ⚠️ dead code — nothing imports them (server uses pkg/config)
+pkg/                 config, logger, jwt, password, apperr, redblacktree, utils
+migrations/          000001_init, 000002_add_paypal_email, 000013–000017 (gaps are intentional/historical)
+contracts/           Hardhat project for P2PEscrow.sol (not used by the running server)
+k8s/                 AKS manifests (backend app) + runbook (k8s/README.md)
+k8s/edge/            Traefik values, Let's Encrypt issuer, Ingress for backend AND frontend
+docs/API.md          HTTP/WebSocket API reference
+docs/STACK.md        every API, third-party service and technology used (backend, frontend, Azure)
+e2e/                 black-box end-to-end test of a running deployment (`go test -tags e2e ./e2e`)
 ```
 
-## Local Development
+Entities: users, refresh tokens, OTP codes (auth) · KYC submissions · wallets, transactions,
+deposits, withdrawal requests, crypto addresses (wallet) · coins, trading pairs (market) ·
+orders, trades · P2P ads, orders, disputes. **Migrations are the source of truth for columns.**
+
+## Local development
 
 ```bash
-# Start PostgreSQL
-docker compose up postgres -d
-
-# Run server (auto-migrates on startup)
-go run ./cmd/server
-
-# Or run everything with Docker
-docker compose up
+cp .example-env .env              # fill in values
+docker compose up postgres -d     # Postgres on :5432
+go run ./cmd/server               # API on :8080, migrations auto-run
+go test ./internal/matching/...   # matching engine tests
 ```
 
-PostgreSQL runs on port `5432`. Server starts on `:8080`.
+`docker compose up` also starts the server and nginx. The Cloudflare tunnel (public URL for webhooks)
+is opt-in: `docker compose --profile tunnel up`, with `CLOUDFLARE_TUNNEL_TOKEN` in `.env`.
 
----
+## Deployment
 
-## Project Rebuild TODO
+Target: **Azure (Azure for Students)**, resource group `rg-drexa`, australiaeast — AKS
+cluster `drexa` (Free tier, one **ARM64** node `Standard_B2pls_v2`), PostgreSQL Flexible Server
+`drexa-pg-3grtx` (B1ms, PG 16, TLS `verify-full`, firewall = cluster outbound IP), ACR
+`drexaacr3grtx`, Traefik + cert-manager (Let's Encrypt) on static IP `drexa-ip` for both
+apps (`k8s/edge/`). Cloudflare DNS points both hosts at that IP (DNS only).
+Full runbook: [`k8s/README.md`](k8s/README.md). CI: `.github/workflows/deploy-aks.yml`
+(push to `main` → test, build on an ARM runner, push, `kubectl apply -k k8s`), authenticated
+via OIDC to the managed identity `drexa-github` (no stored keys).
 
-> Status legend: `[ ]` belum · `[x]` selesai · `[-]` skip/ditunda
+The subscription only allows four regions and has no x86 quota there: **images must be
+`linux/arm64`**, and `az acr build` is blocked (build with buildx or in CI). See the runbook.
 
-### Fase 0 — Fondasi
+Runtime behaviour that exists for deployment:
+- `GET /healthz` (liveness) and `GET /readyz` (DB ping); the server handles SIGTERM.
+- `LegacyAPIPrefix` middleware serves `/x` as `/api/v1/x`, replacing the old nginx rewrite,
+  so clients configured with the bare host keep working.
+- Any secret in `pkg/config/file_secrets.go` can be given as `KEY_FILE=/path`. Secrets come
+  from the `drexa-backend-secrets` Kubernetes Secret.
+- **`DEMO_MODE` defaults to `true`, and production runs it.** Real money needs `DEMO_MODE=false`
+  explicitly, and demo mode refuses to start with a live Stripe key or BTC/ETH master private keys.
+  In demo mode `wallet/service/demo_crypto_provider.go` replaces Tatum:
+  fake `demo-…` deposit addresses, simulated withdrawals, no keys, no blockchain calls, and the
+  crypto webhook route is not registered. With Stripe test keys, every balance is demo money.
+  Real crypto = the off-by-default kustomize component `k8s/components/real-crypto`.
 
-- [x] **0.1 Struktur folder & arsitektur** — `cmd/server/`, `internal/`, `pkg/`; domain-first layout; Modular Monolith
-- [x] **0.2 Config & environment** — Viper + godotenv, `.env`, all secrets via env; Firebase/Redis/Stripe removed
-- [x] **0.3 Database & migrations** — PostgreSQL; golang-migrate; 6 versioned migration files (000001–000006); auto-run on startup
-- [x] **0.4 Logging & observability** — zerolog structured logging; request ID middleware (`X-Request-ID`)
+## Known gaps
 
-### Fase 1 — Identity & Access
+- **Frontend calls routes that don't exist here:** `/auth/verify-email`, `/auth/resend-otp`,
+  `/auth/forgot-password`, `/auth/reset-password`, `/kyc/details`, `/kyc/didit/session`.
+  Those frontend flows return 404 until implemented (or the frontend is changed).
+- **Before real crypto** (`DEMO_MODE=false`): BTC/ETH withdrawals are broadcast immediately
+  (no admin approval, no limits), and `POST /wallet/crypto/webhook` is unauthenticated (anyone
+  can post a fake deposit). With Stripe test keys and the synthetic house market maker, test-card
+  deposits could become real on-chain withdrawals.
+- Balances are `int64` smallest units, and ETH/BNB use wei. So one wallet holds at most ~9.2 ETH.
+- No rate limiting, no idempotency keys, no audit log.
+- Ledger is single-entry (`transactions` rows with balance before/after), not double-entry.
+- P2P amounts are float64 (converted with `order.SmallestUnitFactor`, rounded). `CreateOrder` is not
+  one transaction: two concurrent orders can both pass the remaining-amount check and overfill an ad.
+- **Fiat withdrawals complete instantly:** `NullDisbursementService` reports success, so the balance
+  is deducted and nobody is paid; admin approve/reject never sees a pending request. Fine for demo
+  money; wire PayPal (or keep requests pending) before real money.
+- P2P orders settle at creation, so `/p2p/orders/{id}/paid|release|cancel|dispute` and dispute
+  resolution return 409. The frontend still has buttons for that escrow flow.
 
-- [x] **1.1 Auth domain** — register, login, logout; email/password; JWT (15m) + opaque refresh token (7d, PG-hashed); phone OTP (PG-backed, bcrypt-hashed); trading PIN
-- [x] **1.2 KYC domain** — `internal/kyc/` with full domain/repo/usecase/handler; `kyc.UserService` narrow interface adapter (no circular import); user submit + admin approve/reject; mock notifications
-- [x] **1.3 RBAC & permission layer** — `RequireRole` + `RequireKycLevel(minLevel)` middleware; admin KYC routes gated with both
-- [x] **1.4 2FA TOTP** — pquerna/otp; setup/enable/disable flows; login returns challenge_token when 2FA enabled; `/auth/login/2fa` validates challenge_token (scope check) + TOTP code; JWTMiddleware rejects scoped tokens
+## Roadmap status
 
-### Fase 2 — Wallet & Ledger
+`[x]` done · `[~]` partial · `[ ]` not started
 
-- [ ] **2.1 Internal ledger (double-entry)** — atomic debit/credit; race condition prevention
-- [ ] **2.2 Multi-currency wallet** — available vs locked balance; lock on order submit
-- [x] **2.3 Crypto deposit & withdrawal** — Tatum HD wallet derivation per user; deposit webhook credits ledger; on-chain withdrawal via provider
-- [x] **2.4 Fiat deposit (USD) & withdrawal (USD)** — Deposit: Stripe PaymentIntent + signature-verified webhook → ledger credit. Withdrawal: user submits with `paypal_email` → balance locked → admin approves → **PayPal Payouts** disbursement → atomic ledger settle; admin reject releases the lock. TODO: idempotency keys on the mutation endpoints (Fase 5.2)
-
-### Fase 3 — Market Data & Price Feed
-
-- [ ] **3.1 External price feed** — Binance WS; OHLCV candles
-- [ ] **3.2 Real-time price distribution** — Go WebSocket hub
-- [ ] **3.3 Coin & pair management** — admin CRUD; Coin/TradingPair already in schema
-- [ ] **3.4 Caching layer** — in-memory TTL map (no Redis)
-
-### Fase 4A — CEX Matching Engine
-
-- [ ] **4A.1 Order book & matching engine** — in-memory, price-time priority, self-trade prevention
-- [ ] **4A.2 Order lifecycle management** — balance lock/unlock
-- [ ] **4A.3 Trade execution & settlement** — atomic ledger entries; Trade entity in schema
-- [ ] **4A.4 Order book WebSocket feed** — diff publish + sequence numbers
-
-### Fase 4B — P2P Marketplace (on-chain smart-contract escrow)
-
-- [x] **4B.1 Advertisement system** — full domain/repo/usecase/handler; create, list (filter by pair/payment/status), get, my-ads, pause/resume/complete; seller sets an EVM payout address per ad
-- [x] **4B.2 Escrow engine** — **on-chain** via `P2PEscrow.sol` (`contracts/`); creating an order funds an escrow on-chain (platform-operated, arbiter = backend signer); state mirrored in `p2p_orders`
-- [x] **4B.3 Payment confirmation flow** — created → (buyer) markPaid → (seller) release → on-chain payout to buyer; cancel before paid refunds the seller; expiry tracked via `expired_at`
-- [x] **4B.4 Dispute & resolution system** — buyer/seller open dispute (freezes escrow on-chain); admin `resolveDispute(toBuyer)` force-releases or force-refunds on-chain; `P2PDispute` audit trail
-
-> **P2P escrow is on-chain, not the internal ledger.** The Go backend (`internal/p2p/chain`,
-> go-ethereum) operates `P2PEscrow.sol` as the sole arbiter — funding escrows on sellers'
-> behalf (custodial), releasing to buyers, refunding sellers. Buyer/seller payout addresses
-> are EVM addresses supplied per order/ad. Configure via `ESCROW_*` env; deploy with
-> `go run ./cmd/escrow-deploy` or Hardhat (`contracts/README.md`). Falls back to a disabled
-> client (endpoints return 503) when `ESCROW_*` is unset. NOTE: not yet coupled to the
-> wallet ledger — on-chain escrow is the authoritative crypto leg for P2P trades.
-
-### Fase 5 — Production Hardening
-
-- [ ] **5.1 Rate limiting & anti-abuse** — in-memory token bucket; no Redis needed
-- [ ] **5.2 Idempotency** — `idempotency_keys` PG table; header-based
-- [ ] **5.3 Audit log & compliance trail** — immutable financial action log
-- [ ] **5.4 Security hardening** — input validation; no secrets in logs; withdrawal whitelist
+- [x] Foundation — layout, config, Postgres + migrations, logging/request ID
+- [x] Auth — email/password, Google, JWT + refresh rotation, 2FA TOTP, trading PIN, phone OTP, RBAC
+- [~] KYC — internal submit/approve/reject done; Didit integration not wired
+- [x] Wallet — multi-currency balances with available/locked, Stripe deposits, Tatum crypto deposits/withdrawals
+- [~] Fiat withdrawal — request + admin approve/reject done; PayPal payout not wired
+- [ ] Double-entry ledger
+- [x] Market data — Binance ticker polling, klines proxy, WebSocket hub
+- [x] Matching engine — price-time priority, balance lock/unlock, atomic settlement, house market maker
+- [~] Order-book feed — full snapshots over WS (no diffs / sequence numbers)
+- [x] P2P — ads, orders, paid/release/cancel, disputes + admin resolution (internal ledger settlement)
+- [ ] Coin/pair admin CRUD
+- [ ] Hardening — rate limiting, idempotency, audit log, withdrawal whitelist

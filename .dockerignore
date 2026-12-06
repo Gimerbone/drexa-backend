@@ -30,3 +30,8 @@
 **/values.dev.yaml
 LICENSE
 README.md
+
+# Local binaries / tooling not needed in the image
+*.exe
+contracts/node_modules
+k8s

@@ -1,0 +1,27 @@
+# Non-secret configuration. Secrets: `drexa-backend-secrets` (from k8s/secret.env).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: drexa-backend-config
+data:
+  APP_ENV: "production"          # JSON logs
+  APP_PORT: ":8080"
+
+  # Exact browser origin(s) allowed to send cookies. Never "*" in production:
+  # with credentials, "*" lets any website act as a logged-in user.
+  CORS_ALLOWED_ORIGINS: "https://drexa.tokodoni.com"
+  APP_URL: "https://drexa.tokodoni.com"
+
+  # Google sign-in: tokens must be issued to this OAuth client (public; also the
+  # frontend's NEXT_PUBLIC_GOOGLE_CLIENT_ID). Console: Google Auth Platform → Clients.
+  GOOGLE_CLIENT_ID: "219265171012-511rc41emt2vofu3kev8o7q62rerblot.apps.googleusercontent.com"
+
+  # Demo exchange: crypto is simulated (no Tatum, no blockchain, no private keys)
+  # and Stripe runs in test mode, so every balance is demo money. Real crypto is
+  # the optional component components/real-crypto (off).
+  DEMO_MODE: "true"
+
+  # PostgreSQL B1ms allows ~50 connections; stay well below.
+  DB_MAX_OPEN_CONNS: "10"
+  DB_MAX_IDLE_CONNS: "5"
+  DB_CONN_MAX_LIFETIME: "30m"

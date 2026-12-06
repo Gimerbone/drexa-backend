@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"net/http"
+	"net/mail"
 	"strings"
 )
 
@@ -49,20 +50,36 @@ func sendJSON(w http.ResponseWriter, status int, payload any) {
 	json.NewEncoder(w).Encode(payload)
 }
 
+// refreshCookiePath scopes the refresh token to the auth routes: browsers then
+// send it to /auth/refresh (rotation) and /auth/logout (revocation), and to
+// nothing else.
+const refreshCookiePath = "/api/v1/auth"
+
+// legacyRefreshCookiePath is where older builds put the refresh cookie. Browsers
+// send the more specific path first, so a stale cookie there would shadow the
+// current one; every response that sets or clears the session expires it.
+const legacyRefreshCookiePath = "/api/v1/auth/refresh"
+
 func setAuthCookies(w http.ResponseWriter, access, refresh string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: "access_token", Value: access, Path: "/",
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode, MaxAge: 900,
 	})
 	http.SetCookie(w, &http.Cookie{
-		Name: "refresh_token", Value: refresh, Path: "/api/v1/auth/refresh",
+		Name: "refresh_token", Value: refresh, Path: refreshCookiePath,
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode, MaxAge: 7 * 24 * 3600,
 	})
+	expireCookie(w, "refresh_token", legacyRefreshCookiePath)
 }
 
 func clearAuthCookies(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: "access_token", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode})
-	http.SetCookie(w, &http.Cookie{Name: "refresh_token", Value: "", Path: "/api/v1/auth/refresh", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode})
+	expireCookie(w, "access_token", "/")
+	expireCookie(w, "refresh_token", refreshCookiePath)
+	expireCookie(w, "refresh_token", legacyRefreshCookiePath)
+}
+
+func expireCookie(w http.ResponseWriter, name, path string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: path, MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode})
 }
 
 // ─── Public Auth Handlers ─────────────────────────────────────────────────────
@@ -72,6 +89,16 @@ func HandleRegister(u AuthUsecase) http.HandlerFunc {
 		var req RegisterRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			sendJSON(w, http.StatusBadRequest, MessageResponse{Error: "invalid input"})
+			return
+		}
+
+		req.Email = strings.TrimSpace(req.Email)
+		if addr, err := mail.ParseAddress(req.Email); err != nil || addr.Address != req.Email {
+			sendJSON(w, http.StatusBadRequest, MessageResponse{Error: "a valid email address is required"})
+			return
+		}
+		if len(req.Password) < 8 {
+			sendJSON(w, http.StatusBadRequest, MessageResponse{Error: "password must be at least 8 characters"})
 			return
 		}
 

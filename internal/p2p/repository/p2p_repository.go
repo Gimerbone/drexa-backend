@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"drexa/internal/p2p"
 )
@@ -79,6 +80,32 @@ func (r *p2pRepository) UpdateAd(ctx context.Context, ad *p2p.P2PAdvertisement) 
 		return fmt.Errorf("p2p_repo: update ad: %w", err)
 	}
 	return nil
+}
+
+func (r *p2pRepository) CancelAd(ctx context.Context, id string) (*p2p.P2PAdvertisement, error) {
+	var before p2p.P2PAdvertisement
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("advertisement_id = ?", id).First(&before).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return p2p.ErrAdvertisementNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if before.Status != p2p.AdStatusActive && before.Status != p2p.AdStatusPaused {
+			return p2p.ErrInvalidState
+		}
+		return tx.Model(&p2p.P2PAdvertisement{}).Where("advertisement_id = ?", id).
+			Updates(map[string]any{"status": p2p.AdStatusCancelled, "remaining_amount": 0}).Error
+	})
+	if errors.Is(err, p2p.ErrAdvertisementNotFound) || errors.Is(err, p2p.ErrInvalidState) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("p2p_repo: cancel ad: %w", err)
+	}
+	return &before, nil
 }
 
 func (r *p2pRepository) UpdateAdStatus(ctx context.Context, id string, status p2p.AdvertisementStatus) error {

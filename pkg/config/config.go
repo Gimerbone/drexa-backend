@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log"
 	"strings"
 	"time"
 
@@ -46,6 +47,7 @@ type AppConfig struct {
 	ReadTimeout    time.Duration
 	WriteTimeout   time.Duration
 	IdleTimeout    time.Duration
+	DemoMode       bool // DEMO_MODE: simulated crypto (no Tatum, no blockchain, no keys)
 }
 
 type DBConfig struct {
@@ -129,10 +131,16 @@ type EscrowConfig struct {
 
 func Load() *Config {
 	_ = godotenv.Load() // optional; env vars take precedence
+	if err := applyFileSecrets(secretKeys); err != nil {
+		log.Fatalf("config: %v", err)
+	}
 	viper.AutomaticEnv()
 
 	viper.SetDefault("APP_PORT", ":8080")
 	viper.SetDefault("APP_ENV", "development")
+	// Demo money unless DEMO_MODE=false is set explicitly: real Stripe charges and
+	// on-chain withdrawals must be opted into, never reached by a missing variable.
+	viper.SetDefault("DEMO_MODE", true)
 	viper.SetDefault("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
 	viper.SetDefault("DB_MAX_IDLE_CONNS", 10)
 	viper.SetDefault("DB_MAX_OPEN_CONNS", 100)
@@ -180,6 +188,7 @@ func Load() *Config {
 		App: AppConfig{
 			Port:           viper.GetString("APP_PORT"),
 			Env:            viper.GetString("APP_ENV"),
+			DemoMode:       viper.GetBool("DEMO_MODE"),
 			AllowedOrigins: splitCSV(viper.GetString("CORS_ALLOWED_ORIGINS")),
 			ReadTimeout:    5 * time.Second,
 			WriteTimeout:   10 * time.Second,

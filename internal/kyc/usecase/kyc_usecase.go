@@ -2,7 +2,7 @@ package usecase
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,7 +35,7 @@ func (uc *kycUsecase) Submit(ctx context.Context, userID string, sub *kyc.Submis
 	sub.SubmittedAt = time.Now()
 
 	if err := uc.repo.Create(ctx, sub); err != nil {
-		return errors.New("failed to submit KYC")
+		return fmt.Errorf("failed to submit KYC: %w", err)
 	}
 	return nil
 }

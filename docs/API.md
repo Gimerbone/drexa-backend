@@ -1,363 +1,134 @@
 # Drexa Backend — API Reference
 
-Base URL: `http://localhost:8080/api/v1`
+Base URL: `https://api-drexa.tokodoni.com/api/v1` (local: `http://localhost:8080/api/v1`).
+Source of truth: [`cmd/server/routes.go`](../cmd/server/routes.go). Request/response shapes
+live in each domain's `handler.go`.
 
----
+## Conventions
 
-## Authentication
+- JSON in and out. Errors: `{ "error": "..." }`. Simple successes: `{ "message": "..." }`.
+- **Auth** — 🔒 routes need an access token, read from (in order):
+  1. `Authorization: Bearer <token>` header
+  2. `access_token` cookie
+- Login, Google login and refresh set two cookies, all `HttpOnly; Secure; SameSite=None`:
+  - `access_token`: 15 minutes, `Path=/`.
+  - `refresh_token`: 7 days, `Path=/api/v1/auth` (sent only to refresh and logout; logout revokes it).
 
-Protected endpoints require a valid JWT access token. Send it in one of two ways:
+  Browsers must send requests with `credentials: 'include'`, and the origin must be in `CORS_ALLOWED_ORIGINS`.
+- **Admin** — 👑 routes also require `role = admin`.
+- **Money** — fiat amounts are integer **cents** (`5000` = $50.00).
+- **2FA** — when enabled, `POST /auth/login` returns `{ "requires_2fa": true, "challenge_token": "..." }`
+  instead of cookies. Finish with `POST /auth/login/2fa`. Challenge tokens are rejected
+  by every other protected route.
 
-| Method | Value |
-|--------|-------|
-| Header | `Authorization: Bearer <access_token>` |
-| Cookie | `access_token=<access_token>` |
+## Health (outside `/api/v1`)
 
-Tokens are issued at sign-in and refreshed via `/auth/refresh`. The server sets `HttpOnly` cookies automatically on sign-in/refresh responses.
-
----
-
-## Common Responses
-
-All responses are JSON.
-
-```json
-{ "message": "..." }   // success
-{ "error": "..." }     // failure
-```
-
-| Status | Meaning |
-|--------|---------|
-| `200` | OK |
-| `201` | Created |
-| `400` | Bad request / validation error |
-| `401` | Unauthorized / invalid or expired token |
-| `404` | Resource not found |
-| `422` | Unprocessable entity (e.g. insufficient funds) |
-| `500` | Internal server error |
-
----
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/healthz` | Process is up (liveness) |
+| GET | `/readyz` | Database reachable (readiness); `503` if not |
 
 ## Auth
 
-### Sign In
-
-```
-POST /auth/signin
-```
-
-Authenticates using a Firebase ID token obtained from the frontend Firebase SDK after the user signs in with Google, Apple, or any configured provider. On the first call for a given Firebase UID, a user record is automatically created. Sets `access_token` and `refresh_token` `HttpOnly` cookies on success.
-
-**Request**
-```json
-{
-  "id_token": "firebase_id_token_from_frontend"
-}
-```
-
-**Response `200`**
-```json
-{ "message": "sign-in successful" }
-```
-
----
-
-### Logout
-
-```
-POST /auth/logout
-```
-
-Revokes the current refresh token. Reads the `refresh_token` cookie — no request body required.
-
-**Response `200`**
-```json
-{ "message": "logged out" }
-```
-
----
-
-### Refresh Token
-
-```
-POST /auth/refresh
-```
-
-Issues a new access token and rotates the refresh token. Reads the `refresh_token` cookie. Sets new `access_token` and `refresh_token` cookies on success.
-
-**Response `200`**
-```json
-{ "message": "token refreshed" }
-```
-
-**Response `401`** — missing, invalid, or expired refresh token
-```json
-{ "error": "invalid or expired token" }
-```
-
----
-
-### Logout All Devices
-
-```
-POST /auth/logout/all
-```
-
-🔒 **Protected**
-
-Revokes all active sessions for the authenticated user.
-
-**Response `200`**
-```json
-{ "message": "all sessions revoked" }
-```
-
----
-
-### Verify Phone
-
-```
-POST /auth/verify/phone
-```
-
-🔒 **Protected**
-
-Verifies the OTP sent to the user's phone number via SMS.
-
-**Request**
-```json
-{
-  "user_id": "uuid",
-  "otp": "123456"
-}
-```
-
-**Response `200`**
-```json
-{ "message": "phone verified" }
-```
-
-**Response `401`** — wrong or expired OTP
-```json
-{ "error": "invalid or expired OTP" }
-```
-
----
-
-## Trading PIN
-
-### Set PIN
-
-```
-POST /auth/pin/set
-```
-
-🔒 **Protected**
-
-Sets or updates the trading PIN. Required before executing trades or withdrawals.
-
-**Request**
-```json
-{
-  "pin": "123456"
-}
-```
-
-**Response `200`**
-```json
-{ "message": "trading pin set" }
-```
-
----
-
-### Verify PIN
-
-```
-POST /auth/pin/verify
-```
-
-🔒 **Protected**
-
-Verifies the trading PIN before a sensitive action (e.g. placing a trade or withdrawing funds).
-
-**Request**
-```json
-{
-  "pin": "123456"
-}
-```
-
-**Response `200`**
-```json
-{ "message": "pin verified" }
-```
-
-**Response `401`** — wrong PIN
-```json
-{ "error": "invalid pin" }
-```
-
----
-
-## Payments
-
-### Create Deposit Intent
-
-```
-POST /payments/deposit/intent
-```
-
-🔒 **Protected**
-
-Creates a Stripe PaymentIntent. The frontend uses the returned `client_secret` with Stripe.js to confirm the payment. A pending transaction record is created immediately with the returned `tx_id`.
-
-Minimum deposit: **$10.00** (1000 cents).
-
-**Request**
-```json
-{
-  "amount": 5000
-}
-```
-
-> Amounts are in the smallest currency unit (cents for USD). `5000` = $50.00.
-
-**Response `201`**
-```json
-{
-  "client_secret": "pi_xxx_secret_xxx",
-  "tx_id": "uuid"
-}
-```
-
-**Response `400`** — amount below minimum or invalid
-```json
-{ "error": "minimum deposit is $10" }
-```
-
----
-
-### Withdraw
-
-```
-POST /payments/withdraw
-```
-
-🔒 **Protected**
-
-Locks the user's wallet balance and queues a withdrawal for admin review. Payout is sent via
-**PayPal Payouts** to `paypal_email` once an admin approves. Requires approved KYC (level ≥ 1).
-Minimum withdrawal: **$10.00** (1000 cents).
-
-**Request**
-```json
-{
-  "amount": 2000,
-  "currency": "USD",
-  "paypal_email": "recipient@example.com"
-}
-```
-
-> Amounts are in cents. `2000` = $20.00.
-
-**Response `201`**
-```json
-{
-  "withdrawal_id": "…",
-  "status": "pending",
-  "message": "withdrawal request submitted, pending review"
-}
-```
-
-**Response `400`** — amount below minimum, invalid, or missing `paypal_email`
-```json
-{ "error": "a recipient PayPal email is required for withdrawal" }
-```
-
-**Response `422`** — not enough balance
-```json
-{ "error": "insufficient funds" }
-```
-
----
-
-### Stripe Webhook
-
-```
-POST /payments/webhook
-```
-
-Receives events from Stripe (e.g. `payment_intent.succeeded`). **Not behind JWT** — authenticity is verified via the `Stripe-Signature` header using `STRIPE_WEBHOOK_SECRET`. Call this endpoint only from Stripe's dashboard webhook configuration.
-
-**Headers** (set by Stripe)
-```
-Stripe-Signature: t=...,v1=...
-```
-
-**Response `200`** — event processed successfully
-
-**Response `400`** — invalid signature or unreadable body
-
----
-
-## Wallet
-
-### Get Balance
-
-```
-GET /wallet/balance
-```
-
-🔒 **Protected**
-
-Returns the user's current fiat wallet balance.
-
-**Response `200`**
-```json
-{
-  "balance": 15000,
-  "currency": "usd"
-}
-```
-
-> `balance` is in cents. `15000` = $150.00.
-
----
-
-### Get Transactions
-
-```
-GET /wallet/transactions?limit=20&offset=0
-```
-
-🔒 **Protected**
-
-Returns the user's paginated transaction history, ordered by creation date descending.
-
-**Query Parameters**
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `limit` | integer | Number of records to return (default: 0 = all) |
-| `offset` | integer | Number of records to skip (default: 0) |
-
-**Response `200`**
-```json
-[
-  {
-    "TxID": "uuid",
-    "UserID": "uuid",
-    "Type": "deposit",
-    "Amount": 5000,
-    "Currency": "usd",
-    "Status": "completed",
-    "StripePaymentIntentID": "pi_xxx",
-    "CreatedAt": "2024-01-15T10:30:00Z",
-    "UpdatedAt": "2024-01-15T10:30:45Z"
-  }
-]
-```
-
-> **Type** values: `deposit`, `withdrawal`  
-> **Status** values: `pending`, `completed`, `failed`  
-> **Amount** is in cents.
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/auth/register` | — | `{ email, phone, password }` → `201 { user_id, message }` |
+| POST | `/auth/login` | — | `{ email, password }` → cookies, or 2FA challenge |
+| POST | `/auth/login/2fa` | — | challenge token + TOTP code → cookies |
+| POST | `/auth/google` | — | Google OAuth access token → cookies. The token must be issued to `GOOGLE_CLIENT_ID` and carry a verified email |
+| POST | `/auth/refresh` | cookie | Rotates refresh token, sets new cookies |
+| POST | `/auth/logout` | cookie | Revokes current refresh token, clears cookies |
+| GET | `/auth/me` | 🔒 | Current user |
+| POST | `/auth/logout/all` | 🔒 | Revoke all sessions |
+| POST | `/auth/password/change` | 🔒 | |
+| POST | `/auth/otp/phone/send` | 🔒 | SMS OTP via Twilio |
+| POST | `/auth/otp/phone/verify` | 🔒 | |
+| POST | `/auth/pin/set` | 🔒 | Trading PIN |
+| POST | `/auth/pin/verify` | 🔒 | |
+| POST | `/auth/2fa/setup` | 🔒 | → `{ secret, qr_code_url }` |
+| POST | `/auth/2fa/enable` | 🔒 | Confirm with a TOTP code |
+| POST | `/auth/2fa/disable` | 🔒 | |
+
+## KYC
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/kyc/submit` | 🔒 | Submit KYC data |
+| GET | `/kyc/status` | 🔒 | |
+| GET | `/admin/kyc` | 👑 | List submissions |
+| GET | `/admin/kyc/{id}` | 👑 | |
+| POST | `/admin/kyc/{id}/approve` | 👑 | Raises user's KYC level |
+| POST | `/admin/kyc/{id}/reject` | 👑 | |
+
+## Orders & trades (spot)
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/orders` | 🔒 | `{ pair_id, side: buy\|sell, type: market\|limit, quantity, price? }` |
+| GET | `/orders` | 🔒 | User's orders (optional pair filter) |
+| DELETE | `/orders/{orderID}` | 🔒 | Cancel; releases locked balance |
+| GET | `/trades` | 🔒 | User's trades |
+
+## Payments (Stripe) & wallet
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/payments/deposit/intent` | 🔒 | Creates PaymentIntent → `client_secret` for Stripe.js |
+| POST | `/payments/deposit/verify` | 🔒 | Explicitly verify a PaymentIntent after redirect |
+| POST | `/payments/webhook` | Stripe signature | Credits wallet. Configure in Stripe dashboard only |
+| POST | `/wallet/deposit/webhook` | Stripe signature | Alias of the above |
+| GET | `/wallet/balances` | 🔒 | All currencies |
+| GET | `/wallet/balances/{currency}` | 🔒 | |
+| GET | `/wallet/balance/{currency}` | 🔒 | Singular alias used by the frontend |
+| POST | `/wallet/deposit` | 🔒 | |
+| POST | `/wallet/withdraw` | 🔒 | Fiat withdrawal request → admin review (payout provider currently a no-op) |
+| GET | `/wallet/transactions` | 🔒 | Paginated history |
+| POST | `/wallet/transfer` | 🔒 | Internal transfer |
+| GET | `/admin/wallet/withdrawals` | 👑 | |
+| POST | `/admin/wallet/withdrawals/{withdrawal_id}/approve` | 👑 | |
+| POST | `/admin/wallet/withdrawals/{withdrawal_id}/reject` | 👑 | Releases the lock |
+
+## Crypto wallet (Tatum)
+
+With `DEMO_MODE=true` (production today), crypto is simulated. Addresses are fake `demo-…`
+strings, withdrawals only move demo balances, and the webhook route is not registered.
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/wallet/crypto/address/{currency}` | 🔒 | Per-user deposit address (derived from master xpub) |
+| GET | `/wallet/crypto/assets` | 🔒 | |
+| POST | `/wallet/crypto/withdraw` | 🔒 | On-chain withdrawal |
+| POST | `/wallet/crypto/webhook` | — | Tatum deposit notifications (`TATUM_WEBHOOK_BASE_URL` + this path) |
+
+## Market data (public)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/market/orderbook/{pairID}` | Depth snapshot of the internal book |
+| GET | `/market/klines/{pairID}` | OHLCV proxied from Binance |
+| GET (WS) | `/market/ws` | Streams JSON messages with `type: "orderbook"` (internal depth, full snapshot) and `type: "ticker"` (24h stats from Binance). Server pings every ~54s. |
+
+## P2P marketplace
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/p2p/ads` | 🔒 | List (filters via query) |
+| POST | `/p2p/ads` | 🔒 | Create ad |
+| GET | `/p2p/ads/mine` | 🔒 | |
+| GET | `/p2p/ads/{id}` | 🔒 | |
+| POST | `/p2p/ads/{id}/status` | 🔒 | `active` / `paused` / `cancelled` (cancel refunds what the ad still holds; cancelled and completed ads are final → 409) |
+| POST | `/p2p/orders` | 🔒 | Create order: settles on the internal ledger at once (status `released`) |
+| GET | `/p2p/orders/mine` | 🔒 | |
+| GET | `/p2p/orders/{id}` | 🔒 | |
+| GET | `/p2p/orders/{id}/escrow` | 🔒 | Always `completed` (no escrow: orders settle instantly) |
+| POST | `/p2p/orders/{id}/paid` | 🔒 | 409: left over from the escrow flow |
+| POST | `/p2p/orders/{id}/release` | 🔒 | 409: left over from the escrow flow |
+| POST | `/p2p/orders/{id}/cancel` | 🔒 | 409: left over from the escrow flow |
+| POST | `/p2p/orders/{id}/dispute` | 🔒 | 409: left over from the escrow flow |
+| GET | `/admin/p2p/disputes` | 👑 | |
+| POST | `/admin/p2p/disputes/{id}/resolve` | 👑 | 409: left over from the escrow flow |
+
+## Not implemented (frontend calls these, backend returns 404)
+
+`POST /auth/verify-email`, `POST /auth/resend-otp`, `POST /auth/forgot-password`,
+`POST /auth/reset-password`, `POST /kyc/details`, `POST /kyc/didit/session`.

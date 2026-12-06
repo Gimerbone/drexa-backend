@@ -1,0 +1,71 @@
+name: Build and Deploy to AKS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Repository variables (Settings → Secrets and variables → Actions → Variables):
+#   AZURE_CLIENT_ID        client ID of the managed identity "drexa-github"
+#   AZURE_TENANT_ID
+#   AZURE_SUBSCRIPTION_ID
+#   AKS_RESOURCE_GROUP     rg-drexa
+#   AKS_CLUSTER            drexa
+#   ACR_NAME               the registry name (k8s/kustomization.yaml uses <ACR_NAME>.azurecr.io)
+# No keys are stored: GitHub's OIDC token is exchanged for the managed identity
+# through a federated credential. The job uses `environment: production`, so the
+# token's subject is repo:<owner>/drexa-backend:environment:production.
+# Setup: k8s/README.md, step 9.
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false   # never interrupt a rollout halfway
+
+jobs:
+  deploy:
+    # The AKS node is ARM64; build natively on GitHub's ARM runner.
+    runs-on: ubuntu-24.04-arm
+    environment: production
+    env:
+      IMAGE: ${{ vars.ACR_NAME }}.azurecr.io/backend:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Unit tests
+        run: go test ./internal/matching/... ./internal/auth/... ./internal/wallet/... ./internal/platform/middleware/... ./pkg/config/...
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push image
+        run: |
+          az acr login --name "${{ vars.ACR_NAME }}"
+          docker build --target final -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - uses: azure/setup-kubectl@v5   # the ARM runner image has no kubectl
+
+      - uses: azure/aks-set-context@v5
+        with:
+          resource-group: ${{ vars.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ vars.AKS_CLUSTER }}
+
+      # The backend runs as a single pod with a Recreate strategy, and every
+      # restart cancels all open orders. Deploy at quiet times.
+      - name: Deploy
+        run: |
+          sed -i "s|newTag: .*|newTag: ${GITHUB_SHA}|" k8s/kustomization.yaml
+          kubectl apply -k k8s
+          kubectl -n drexa rollout status deployment/drexa-backend --timeout=5m

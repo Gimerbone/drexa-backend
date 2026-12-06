@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 )
 
 type contextKey string
@@ -19,6 +20,9 @@ func RequestID(next http.Handler) http.Handler {
 			id = uuid.NewString()
 		}
 		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		// Handlers log with log.Ctx(ctx). Without a logger in the context zerolog
+		// drops those lines silently, so attach the global one, tagged with the ID.
+		ctx = log.Logger.With().Str("request_id", id).Logger().WithContext(ctx)
 		w.Header().Set("X-Request-ID", id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

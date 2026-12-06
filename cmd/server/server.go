@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -289,16 +292,10 @@ func (a *p2pWalletAdapter) DebitBalance(ctx context.Context, userID, currency st
 			return err
 		}
 		// Convert float64 amount to int64 based on currency decimals (e.g. 10^18 for ETH)
-		var amt int64
-		if currency == string(wallet.CurrencyETH) {
-			amt = int64(amount * 1_000_000_000_000_000_000.0)
-		} else if currency == string(wallet.CurrencyBTC) {
-			amt = int64(amount * 100_000_000.0)
-		} else {
-			amt = int64(amount * 10_000.0) // fallback for others
-		}
+		// Same scale as spot trading (order.SmallestUnitFactor); rounded, not truncated.
+		amt := int64(math.Round(amount * float64(order.SmallestUnitFactor(currency))))
 
-		if wLock.Balance < amt {
+		if wLock.Available() < amt { // locked funds back open orders and withdrawals
 			return p2p.ErrInsufficientFunds
 		}
 
@@ -351,14 +348,8 @@ func (a *p2pWalletAdapter) CreditBalance(ctx context.Context, userID, currency s
 		if err != nil {
 			return err
 		}
-		var amt int64
-		if currency == string(wallet.CurrencyETH) {
-			amt = int64(amount * 1_000_000_000_000_000_000.0)
-		} else if currency == string(wallet.CurrencyBTC) {
-			amt = int64(amount * 100_000_000.0)
-		} else {
-			amt = int64(amount * 10_000.0) // fallback for others
-		}
+		// Same scale as spot trading (order.SmallestUnitFactor); rounded, not truncated.
+		amt := int64(math.Round(amount * float64(order.SmallestUnitFactor(currency))))
 
 		newBal := wLock.Balance + amt
 		if err := a.walletRepo.UpdateBalance(ctx, wLock.WalletID, newBal); err != nil {
@@ -501,7 +492,21 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 		paymentService = walletSvc.NewStripePaymentService(cfg.Stripe.SecretKey, cfg.SendGrid.AppURL)
 	}
 	disbursementService := walletSvc.NewNullDisbursementService()
-	cryptoProvider       := walletSvc.NewTatumService(cfg.Tatum, "https://api.tatum.io")
+	// DEMO_MODE swaps Tatum for a simulator: no blockchain calls and no private
+	// keys, so every crypto balance is demo money (like the Stripe test mode).
+	var cryptoProvider wallet.CryptoProvider = walletSvc.NewTatumService(cfg.Tatum, "https://api.tatum.io")
+	if cfg.App.DemoMode {
+		// Demo money only: a live Stripe key would take real card payments for demo balances.
+		if strings.HasPrefix(cfg.Stripe.SecretKey, "sk_live_") || strings.HasPrefix(cfg.Stripe.SecretKey, "rk_live_") {
+			log.Fatal().Msg("DEMO_MODE is on but STRIPE_SECRET_KEY is a live key: refusing to start")
+		}
+		// ...and no wallet signing keys, so nothing in a demo can move real coins.
+		if cfg.Tatum.BTCPrivateKey != "" || cfg.Tatum.ETHPrivateKey != "" {
+			log.Fatal().Msg("DEMO_MODE is on but BTC/ETH master private keys are set: refusing to start")
+		}
+		cryptoProvider = walletSvc.NewDemoCryptoProvider()
+		log.Warn().Msg("DEMO_MODE: crypto deposits and withdrawals are simulated")
+	}
 	txManager            := walletRepo.NewTxManager(db)
 
 	walletUsecase        := walletUc.NewWalletUsecase(walletRepository, txRepository, depositRepository, withdrawalRepository, cryptoAddressRepo, paymentService, disbursementService, cryptoProvider, txManager)
@@ -570,11 +575,38 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 
 	// ── HTTP ──────────────────────────────────────────────────────────────────
 	mux := http.NewServeMux()
+
+	// ── Health probes (Kubernetes / load balancer) ────────────────────────────
+	// /healthz: process is up (liveness). /readyz: can reach Postgres (readiness).
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		sqlDB, err := db.DB()
+		if err == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			err = sqlDB.PingContext(ctx)
+		}
+		if err != nil {
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ready"))
+	})
+
 	addRoutes(mux, cfg, authUsecase, kycHandler, orderService, walletUsecase, adminWalletUsecase, cryptoWalletUsecase, marketHub, tokenService, p2pHandler)
 
 	// CORS must run before everything else so it can answer preflight OPTIONS
 	// and attach credential headers to every response.
-	handler := middleware.CORS(cfg.App.AllowedOrigins)(middleware.RequestID(mux))
+	// LegacyAPIPrefix maps /x → /api/v1/x (what the old nginx did) for clients
+	// configured with the bare API host.
+	handler := middleware.CORS(cfg.App.AllowedOrigins)(
+		middleware.RequestID(
+			middleware.LegacyAPIPrefix("/healthz", "/readyz")(mux),
+		),
+	)
 
 	return &Server{
 		httpServer: &http.Server{
@@ -588,7 +620,8 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 }
 
 func (s *Server) Start(ctx context.Context) error {
-	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
+	// SIGTERM is what Kubernetes (and `docker stop`) sends; os.Interrupt covers Ctrl+C locally.
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	log.Info().Str("addr", s.httpServer.Addr).Msg("server starting")

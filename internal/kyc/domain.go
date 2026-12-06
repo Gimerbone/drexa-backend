@@ -40,6 +40,9 @@ type Submission struct {
 	DiditStatus     string `gorm:"column:didit_status"` // raw Didit status literal, e.g. "Approved"
 }
 
+// TableName: GORM's default ("submissions") does not exist, so every KYC query failed.
+func (Submission) TableName() string { return "kyc_submissions" }
+
 // UserSnapshot is the minimal user data KYC needs.
 // Avoids a direct import of internal/auth.
 type UserSnapshot struct {

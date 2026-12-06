@@ -99,7 +99,11 @@ func addRoutes(
 
 	// ── Wallet — payment provider webhook (public; verify signature in prod) ───
 	mux.Handle("POST /api/v1/wallet/deposit/webhook", wallet.HandleDepositWebhook(walletUc, cfg.Stripe.WebhookSecret))
-	mux.Handle("POST /api/v1/wallet/crypto/webhook", wallet.HandleCryptoWebhook(cryptoWalletUc))
+	// Tatum deposit webhooks. Not registered in demo mode: nothing subscribes,
+	// so any call would be forged.
+	if !cfg.App.DemoMode {
+		mux.Handle("POST /api/v1/wallet/crypto/webhook", wallet.HandleCryptoWebhook(cryptoWalletUc))
+	}
 
 	// ── Wallet — admin facing (JWT + admin role) ──────────────────────────────
 	mux.Handle("GET /api/v1/admin/wallet/withdrawals", jwt(admin(wallet.HandleAdminListWithdrawals(adminWalletUc))))
