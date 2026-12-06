@@ -1,5 +1,10 @@
 # Drexa P2P On-Chain Escrow
 
+> **Status: not used by the running server.** P2P orders now settle on the internal
+> wallet ledger (see `cmd/server/server.go` → `p2pWalletAdapter`). The contract, the
+> Go client in `internal/p2p/chain/` and `cmd/escrow-deploy` are kept for a possible
+> return to on-chain escrow. The description below is the original design.
+
 The `P2PEscrow` smart contract is the source of truth for crypto held during a
 P2P trade. The Go backend operates it as the **arbiter** (the platform signer):
 it funds an escrow when an order is created, releases ETH to the buyer when the

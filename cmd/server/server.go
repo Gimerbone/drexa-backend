@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -501,7 +502,13 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 		paymentService = walletSvc.NewStripePaymentService(cfg.Stripe.SecretKey, cfg.SendGrid.AppURL)
 	}
 	disbursementService := walletSvc.NewNullDisbursementService()
-	cryptoProvider       := walletSvc.NewTatumService(cfg.Tatum, "https://api.tatum.io")
+	// DEMO_MODE swaps Tatum for a simulator: no blockchain calls and no private
+	// keys, so every crypto balance is demo money (like the Stripe test mode).
+	var cryptoProvider wallet.CryptoProvider = walletSvc.NewTatumService(cfg.Tatum, "https://api.tatum.io")
+	if cfg.App.DemoMode {
+		cryptoProvider = walletSvc.NewDemoCryptoProvider()
+		log.Warn().Msg("DEMO_MODE: crypto deposits and withdrawals are simulated")
+	}
 	txManager            := walletRepo.NewTxManager(db)
 
 	walletUsecase        := walletUc.NewWalletUsecase(walletRepository, txRepository, depositRepository, withdrawalRepository, cryptoAddressRepo, paymentService, disbursementService, cryptoProvider, txManager)
@@ -570,11 +577,38 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 
 	// ── HTTP ──────────────────────────────────────────────────────────────────
 	mux := http.NewServeMux()
+
+	// ── Health probes (Kubernetes / load balancer) ────────────────────────────
+	// /healthz: process is up (liveness). /readyz: can reach Postgres (readiness).
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		sqlDB, err := db.DB()
+		if err == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			err = sqlDB.PingContext(ctx)
+		}
+		if err != nil {
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ready"))
+	})
+
 	addRoutes(mux, cfg, authUsecase, kycHandler, orderService, walletUsecase, adminWalletUsecase, cryptoWalletUsecase, marketHub, tokenService, p2pHandler)
 
 	// CORS must run before everything else so it can answer preflight OPTIONS
 	// and attach credential headers to every response.
-	handler := middleware.CORS(cfg.App.AllowedOrigins)(middleware.RequestID(mux))
+	// LegacyAPIPrefix maps /x → /api/v1/x (what the old nginx did) for clients
+	// configured with the bare API host.
+	handler := middleware.CORS(cfg.App.AllowedOrigins)(
+		middleware.RequestID(
+			middleware.LegacyAPIPrefix("/healthz", "/readyz")(mux),
+		),
+	)
 
 	return &Server{
 		httpServer: &http.Server{
@@ -588,7 +622,8 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 }
 
 func (s *Server) Start(ctx context.Context) error {
-	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
+	// SIGTERM is what Kubernetes (and `docker stop`) sends; os.Interrupt covers Ctrl+C locally.
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	log.Info().Str("addr", s.httpServer.Addr).Msg("server starting")

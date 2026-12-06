@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"drexa/internal/wallet"
 )
@@ -564,6 +565,20 @@ func (uc *walletUsecase) InitiateCryptoWithdrawal(ctx context.Context, userID st
 		return uc.Transfer(ctx, internalReq)
 	}
 
+	// Only BTC and ETH can be sent on-chain. Decide before touching the balance,
+	// so an unsupported currency never debits the wallet.
+	chain := ""
+	var amountStr string
+	if req.Currency == wallet.CurrencyBTC {
+		chain = "bitcoin"
+		amountStr = fmt.Sprintf("%.8f", float64(req.Amount)/100_000_000.0)
+	} else if req.Currency == wallet.CurrencyETH {
+		chain = "ethereum"
+		amountStr = fmt.Sprintf("%.18f", float64(req.Amount)/1_000_000_000_000_000_000.0)
+	} else {
+		return nil, errors.New("unsupported crypto currency")
+	}
+
 	var txDebit *wallet.Transaction
 	var withdrawalID string
 
@@ -608,31 +623,18 @@ func (uc *walletUsecase) InitiateCryptoWithdrawal(ctx context.Context, userID st
 	}
 
 	// Step 2: Send Crypto via Provider (Tatum) outside of DB lock
-	// Convert currency to chain name. We can import chains map or assume provider accepts currency string for now
-	chain := ""
-	var amountStr string
-	if req.Currency == wallet.CurrencyBTC {
-		chain = "bitcoin"
-		amountStr = fmt.Sprintf("%.8f", float64(req.Amount)/100_000_000.0)
-	} else if req.Currency == wallet.CurrencyETH {
-		chain = "ethereum"
-		amountStr = fmt.Sprintf("%.18f", float64(req.Amount)/1_000_000_000_000_000_000.0)
-	} else {
-		// Should not happen if correctly gated
-		return txDebit, errors.New("unsupported crypto currency")
-	}
-
-	_, err = uc.cryptoProvider.SendTransaction(ctx, chain, amountStr, req.ToAddress)
+	_, sendErr := uc.cryptoProvider.SendTransaction(ctx, chain, amountStr, req.ToAddress)
 
 	// Step 3: Settle the outcome
-	_ = uc.tx.Do(ctx, func(ctx context.Context) error {
+	settleErr := uc.tx.Do(ctx, func(ctx context.Context) error {
 		txRec, err := uc.txRepo.FindByID(ctx, withdrawalID)
 		if err != nil { return err }
 
-		if err != nil { // SendTransaction failed
+		if sendErr != nil { // SendTransaction failed
 			// Revert balance
-			w, _ := uc.walletRepo.FindByIDForUpdate(ctx, txRec.WalletID)
-			_ = uc.walletRepo.UpdateBalance(ctx, w.WalletID, w.Balance + req.Amount)
+			w, err := uc.walletRepo.FindByIDForUpdate(ctx, txRec.WalletID)
+			if err != nil { return err }
+			if err := uc.walletRepo.UpdateBalance(ctx, w.WalletID, w.Balance + req.Amount); err != nil { return err }
 
 			// Mark Tx as failed. Wait, TransactionRepository doesn't have UpdateStatus.
 			// It is append-only. We should create a reversal transaction!
@@ -665,8 +667,11 @@ func (uc *walletUsecase) InitiateCryptoWithdrawal(ctx context.Context, userID st
 		}
 	})
 
-	if err != nil {
-		return txDebit, fmt.Errorf("failed to send crypto: %w", err)
+	if sendErr != nil {
+		if settleErr != nil {
+			log.Ctx(ctx).Error().Err(settleErr).Str("withdrawal_id", withdrawalID).Msg("crypto withdrawal: send failed and the refund failed")
+		}
+		return txDebit, fmt.Errorf("failed to send crypto: %w", sendErr)
 	}
 
 	return txDebit, nil

@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: drexa-backend
+  labels:
+    app: drexa-backend
+spec:
+  # MUST stay at 1. The matching engine, order book, market-maker bot and
+  # WebSocket hub are in-process memory. Two replicas = two independent
+  # order books, split WebSocket audiences, and two market makers.
+  replicas: 1
+  # Recreate (not RollingUpdate) so old and new pods never run side by side.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: drexa-backend
+  template:
+    metadata:
+      labels:
+        app: drexa-backend
+      annotations:
+        # Every restart cancels all open orders (CleanupOpenOrders on startup),
+        # so don't let the autoscaler move this pod just to pack nodes tighter.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      serviceAccountName: drexa-backend
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: server
+          image: drexa-backend   # rewritten by kustomize `images:`
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: drexa-backend-config
+            - secretRef:
+                name: drexa-backend-secrets
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # Migrations run before the HTTP server listens; give them time.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi

@@ -2,10 +2,8 @@ package usecase
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"time"
 
@@ -295,32 +293,9 @@ func (uc *authUsecase) issueTokenPair(ctx context.Context, user *auth.User) (*au
 }
 
 func (uc *authUsecase) GoogleLogin(ctx context.Context, token string) (*auth.AuthToken, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://www.googleapis.com/oauth2/v3/userinfo", nil)
+	email, err := verifyGoogleAccessToken(ctx, googleTokenInfoURL, uc.googleClientID, token)
 	if err != nil {
-		return nil, fmt.Errorf("google_login: create request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("google_login: fetch userinfo: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("google_login: invalid token (status %d)", resp.StatusCode)
-	}
-
-	var userInfo struct {
-		Email string `json:"email"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
-		return nil, fmt.Errorf("google_login: decode userinfo: %w", err)
-	}
-
-	email := userInfo.Email
-	if email == "" {
-		return nil, errors.New("google_login: no email found in token")
+		return nil, err
 	}
 
 	user, err := uc.userRepo.FindByEmail(ctx, email)

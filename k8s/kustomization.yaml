@@ -1,0 +1,27 @@
+# Backend app on AKS. Applied by CI on every deploy.
+# Shared ingress / certificates live in k8s/edge/ (applied once, see README.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: drexa
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+
+# The Secret `drexa-backend-secrets` is NOT managed here — it is created from
+# k8s/secret.env (git-ignored).
+
+# Real on-chain crypto (mainnet keys from Azure Key Vault). Off: the app runs in
+# DEMO_MODE. Read k8s/README.md "Real crypto" before uncommenting.
+# components:
+#   - components/real-crypto
+
+images:
+  # CI rewrites this with: kustomize edit set image drexa-backend=<image>:<git-sha>
+  - name: drexa-backend
+    newName: drexaacr3grtx.azurecr.io/backend
+    newTag: az1

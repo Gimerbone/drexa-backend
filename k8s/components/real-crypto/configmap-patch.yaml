@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: drexa-backend-config
+data:
+  DEMO_MODE: "false"
+  # Tatum posts deposit webhooks to <this>/api/v1/wallet/crypto/webhook.
+  TATUM_ENV: "mainnet"
+  TATUM_WEBHOOK_BASE_URL: "https://api-drexa.tokodoni.com"
+  # Wallet private keys are files mounted from Azure Key Vault (deployment-patch.yaml).
+  BTC_MASTER_PRIVATE_KEY_FILE: "/var/secrets/wallet/btc-master-private-key"
+  ETH_MASTER_PRIVATE_KEY_FILE: "/var/secrets/wallet/eth-master-private-key"

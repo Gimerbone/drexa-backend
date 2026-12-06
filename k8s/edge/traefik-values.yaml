@@ -1,0 +1,35 @@
+# Helm values for Traefik, the ingress controller for both apps:
+#   helm upgrade --install traefik traefik/traefik -n traefik --create-namespace \
+#     --version 43.1.0 -f k8s/edge/traefik-values.yaml
+service:
+  annotations:
+    # Static public IP "drexa-ip", created in the cluster's node resource group.
+    service.beta.kubernetes.io/azure-pip-name: drexa-ip
+  spec:
+    # Azure probes Traefik's own node health endpoint; also keeps client IPs.
+    externalTrafficPolicy: Local
+
+ports:
+  web:
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+  websecure:
+    transport:
+      respondingTimeouts:
+        # 0 = no limit: /api/v1/market/ws WebSockets stay open (the backend pings
+        # every ~54s). The backend enforces its own request timeouts.
+        readTimeout: 0
+
+api:
+  dashboard: false
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

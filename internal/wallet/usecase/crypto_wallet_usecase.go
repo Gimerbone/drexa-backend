@@ -139,6 +139,10 @@ func (uc *cryptoWalletUsecase) getOrCreateAddress(ctx context.Context, userID st
 }
 
 func (uc *cryptoWalletUsecase) networkLabel(info chainInfo) string {
+	// A provider may name its own network (the demo provider does).
+	if l, ok := uc.provider.(interface{ NetworkLabel(chain string) string }); ok {
+		return l.NetworkLabel(info.chain)
+	}
 	if uc.testnet {
 		return info.testnet
 	}

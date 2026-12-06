@@ -1,0 +1,12 @@
+# Shared edge for BOTH apps. Traefik (Helm, see traefik-values.yaml) routes both
+# hosts through one Azure load balancer IP; cert-manager gets one Let's Encrypt
+# certificate per host. Applied once by hand after Traefik and cert-manager:
+#   kubectl apply -k k8s/edge
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: drexa
+
+resources:
+  - issuer.yaml
+  - ingress.yaml

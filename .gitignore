@@ -39,3 +39,5 @@ go.work.sum
 
 # Built Visual Studio Code Extensions
 *.vsix
+# Kubernetes secrets (never commit)
+k8s/secret.env

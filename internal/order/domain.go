@@ -79,7 +79,7 @@ type UserTrade struct {
 	Side       OrderSide `json:"side"`
 	Price      float64   `json:"price"`
 	Quantity   float64   `json:"quantity"`
-	Fee        float64   `json:"fee"` // caller's fee (maker or taker)
+	Fee        float64   `json:"fee"`  // caller's fee (maker or taker)
 	Role       string    `json:"role"` // "maker" | "taker"
 	ExecutedAt time.Time `json:"executed_at"`
 }
@@ -147,11 +147,11 @@ type Matcher interface {
 // PairInfo is the minimal trading-pair data the order domain needs.
 // Avoids a direct import of internal/market in the domain layer.
 type PairInfo struct {
-	PairID        string
-	BaseCoin      string // e.g. "BTC"
-	QuoteCoin     string // e.g. "USD"
-	Active        bool
-	MinOrderSize  float64
+	PairID       string
+	BaseCoin     string // e.g. "BTC"
+	QuoteCoin    string // e.g. "USD"
+	Active       bool
+	MinOrderSize float64
 	// PriceDecimals is the number of decimal places a price is quoted to.
 	// Used to convert float prices into the integer ticks the engine matches on.
 	PriceDecimals int

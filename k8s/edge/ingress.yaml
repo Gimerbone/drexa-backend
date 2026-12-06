@@ -1,0 +1,38 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: drexa-edge
+  annotations:
+    cert-manager.io/issuer: letsencrypt
+    # HTTPS only; plain HTTP is redirected by Traefik (traefik-values.yaml).
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  # One certificate per host, so one host's DNS can't block the other's certificate.
+  tls:
+    - hosts: [api-drexa.tokodoni.com]
+      secretName: drexa-api-tls
+    - hosts: [drexa.tokodoni.com]
+      secretName: drexa-web-tls
+  rules:
+    - host: api-drexa.tokodoni.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: drexa-backend
+                port:
+                  name: http
+    - host: drexa.tokodoni.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: drexa-frontend
+                port:
+                  name: http

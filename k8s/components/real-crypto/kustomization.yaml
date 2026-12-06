@@ -1,0 +1,13 @@
+# Real on-chain crypto (Tatum, mainnet keys from Azure Key Vault). NOT enabled:
+# the base runs DEMO_MODE (simulated crypto). Enable it in ../../kustomization.yaml
+# only after crypto withdrawals need admin approval, the Tatum deposit webhook is
+# authenticated and Stripe uses live keys. See k8s/README.md, "Real crypto".
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - secretproviderclass.yaml
+
+patches:
+  - path: configmap-patch.yaml
+  - path: deployment-patch.yaml

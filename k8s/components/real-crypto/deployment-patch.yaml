@@ -1,0 +1,23 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: drexa-backend
+spec:
+  template:
+    metadata:
+      labels:
+        azure.workload.identity/use: "true"
+    spec:
+      containers:
+        - name: server
+          volumeMounts:
+            - name: wallet-keys
+              mountPath: /var/secrets/wallet
+              readOnly: true
+      volumes:
+        - name: wallet-keys
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: drexa-wallet-keys
