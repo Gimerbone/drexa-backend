@@ -426,41 +426,7 @@ func TestE2E(t *testing.T) {
 		}
 
 		// 1. Deposit $50 with Stripe's test Visa card.
-		r := user.do(t, "POST", "/api/v1/payments/deposit/intent", map[string]any{"amount": 5000, "currency": "USD"})
-		expect(t, r, 201, "deposit intent")
-		var intent struct {
-			ClientSecret string `json:"client_secret"`
-		}
-		r.json(t, &intent)
-		piID, _, ok := strings.Cut(intent.ClientSecret, "_secret_")
-		if !ok || !strings.HasPrefix(piID, "pi_") {
-			t.Fatal("deposit intent returned no PaymentIntent client secret")
-		}
-		form := url.Values{
-			"client_secret":  {intent.ClientSecret},
-			"payment_method": {"pm_card_visa"},
-			"return_url":     {c.origin + "/wallet"},
-		}
-		req, _ := http.NewRequest("POST", "https://api.stripe.com/v1/payment_intents/"+piID+"/confirm", strings.NewReader(form.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.SetBasicAuth(c.stripePK, "")
-		res, err := user.hc.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(res.Body)
-		res.Body.Close()
-		var pi struct {
-			Status string `json:"status"`
-			Error  struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		_ = json.Unmarshal(b, &pi)
-		if pi.Status != "succeeded" {
-			t.Fatalf("Stripe confirm: HTTP %d status %q %s", res.StatusCode, pi.Status, pi.Error.Message)
-		}
-		expect(t, user.do(t, "POST", "/api/v1/payments/deposit/verify", map[string]string{"provider_ref": piID}), 200, "verify deposit")
+		piID := stripeDeposit(t, c, user, 5000)
 		usdt := getBalance(t, user, "USDT")
 		if usdt.Available != 50*usdtUnit {
 			t.Fatalf("USDT after $50 deposit = %+v, want available %d", usdt, 50*usdtUnit)
@@ -480,7 +446,7 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("after buy: BTC %+v, USDT %+v", btc, after)
 		}
 		t.Logf("bought 0.0001 BTC for %.2f USDT", float64(usdt.Available-after.Available)/usdtUnit)
-		r = user.do(t, "GET", "/api/v1/trades?pair_id=BTC_USDT", nil)
+		r := user.do(t, "GET", "/api/v1/trades?pair_id=BTC_USDT", nil)
 		expect(t, r, 200, "trades")
 		var trades struct{ Total int }
 		r.json(t, &trades)
@@ -641,4 +607,47 @@ func dedupe(in []string) []string {
 		}
 	}
 	return out
+}
+
+// stripeDeposit pays `cents` USD into the client's wallet with Stripe's test Visa card:
+// the API creates a PaymentIntent, the test confirms it with the publishable key (as
+// Stripe.js would), then asks the API to verify it. Returns the PaymentIntent ID.
+func stripeDeposit(t *testing.T, c cfg, cl *client, cents int) string {
+	t.Helper()
+	r := cl.do(t, "POST", "/api/v1/payments/deposit/intent", map[string]any{"amount": cents, "currency": "USD"})
+	expect(t, r, 201, "deposit intent")
+	var intent struct {
+		ClientSecret string `json:"client_secret"`
+	}
+	r.json(t, &intent)
+	piID, _, ok := strings.Cut(intent.ClientSecret, "_secret_")
+	if !ok || !strings.HasPrefix(piID, "pi_") {
+		t.Fatal("deposit intent returned no PaymentIntent client secret")
+	}
+	form := url.Values{
+		"client_secret":  {intent.ClientSecret},
+		"payment_method": {"pm_card_visa"},
+		"return_url":     {c.origin + "/wallet"},
+	}
+	req, _ := http.NewRequest("POST", "https://api.stripe.com/v1/payment_intents/"+piID+"/confirm", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(c.stripePK, "")
+	res, err := cl.hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	var pi struct {
+		Status string `json:"status"`
+		Error  struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(b, &pi)
+	if pi.Status != "succeeded" {
+		t.Fatalf("Stripe confirm: HTTP %d status %q %s", res.StatusCode, pi.Status, pi.Error.Message)
+	}
+	expect(t, cl.do(t, "POST", "/api/v1/payments/deposit/verify", map[string]string{"provider_ref": piID}), 200, "verify deposit")
+	return piID
 }

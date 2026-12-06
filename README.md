@@ -26,7 +26,7 @@ Most integrations are optional for local work. Stripe falls back to a no-op when
 ## Docker
 
 ```bash
-docker compose up --build      # postgres + server + nginx + Cloudflare tunnel
+docker compose up --build      # postgres + server + nginx (add --profile tunnel for the Cloudflare tunnel)
 docker build --target final -t drexa-backend .
 ```
 

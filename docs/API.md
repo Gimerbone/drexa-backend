@@ -116,17 +116,17 @@ strings, withdrawals only move demo balances, and the webhook route is not regis
 | POST | `/p2p/ads` | 🔒 | Create ad |
 | GET | `/p2p/ads/mine` | 🔒 | |
 | GET | `/p2p/ads/{id}` | 🔒 | |
-| POST | `/p2p/ads/{id}/status` | 🔒 | Pause / resume / complete |
-| POST | `/p2p/orders` | 🔒 | Create order (settles on the internal ledger, not on-chain) |
+| POST | `/p2p/ads/{id}/status` | 🔒 | `active` / `paused` / `cancelled` (cancel refunds what the ad still holds; cancelled and completed ads are final → 409) |
+| POST | `/p2p/orders` | 🔒 | Create order: settles on the internal ledger at once (status `released`) |
 | GET | `/p2p/orders/mine` | 🔒 | |
 | GET | `/p2p/orders/{id}` | 🔒 | |
-| GET | `/p2p/orders/{id}/escrow` | 🔒 | Escrow state |
-| POST | `/p2p/orders/{id}/paid` | 🔒 | Buyer marks fiat paid |
-| POST | `/p2p/orders/{id}/release` | 🔒 | Seller releases to buyer |
-| POST | `/p2p/orders/{id}/cancel` | 🔒 | |
-| POST | `/p2p/orders/{id}/dispute` | 🔒 | |
+| GET | `/p2p/orders/{id}/escrow` | 🔒 | Always `completed` (no escrow: orders settle instantly) |
+| POST | `/p2p/orders/{id}/paid` | 🔒 | 409: left over from the escrow flow |
+| POST | `/p2p/orders/{id}/release` | 🔒 | 409: left over from the escrow flow |
+| POST | `/p2p/orders/{id}/cancel` | 🔒 | 409: left over from the escrow flow |
+| POST | `/p2p/orders/{id}/dispute` | 🔒 | 409: left over from the escrow flow |
 | GET | `/admin/p2p/disputes` | 👑 | |
-| POST | `/admin/p2p/disputes/{id}/resolve` | 👑 | Release to buyer or refund seller |
+| POST | `/admin/p2p/disputes/{id}/resolve` | 👑 | 409: left over from the escrow flow |
 
 ## Not implemented (frontend calls these, backend returns 404)
 

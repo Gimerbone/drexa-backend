@@ -79,7 +79,7 @@ internal/
   platform/          postgres, migrate, middleware (CORS, request ID)
   config/, tatum/    ⚠️ dead code — nothing imports them (server uses pkg/config)
 pkg/                 config, logger, jwt, password, apperr, redblacktree, utils
-migrations/          000001_init, 000002_add_paypal_email, 000013–000016 (gaps are intentional/historical)
+migrations/          000001_init, 000002_add_paypal_email, 000013–000017 (gaps are intentional/historical)
 contracts/           Hardhat project for P2PEscrow.sol (not used by the running server)
 k8s/                 AKS manifests (backend app) + runbook (k8s/README.md)
 k8s/edge/            Traefik values, Let's Encrypt issuer, Ingress for backend AND frontend
@@ -100,7 +100,8 @@ go run ./cmd/server               # API on :8080, migrations auto-run
 go test ./internal/matching/...   # matching engine tests
 ```
 
-`docker compose up` also starts the server, nginx and a Cloudflare tunnel (public URL for webhooks).
+`docker compose up` also starts the server and nginx. The Cloudflare tunnel (public URL for webhooks)
+is opt-in: `docker compose --profile tunnel up`, with `CLOUDFLARE_TUNNEL_TOKEN` in `.env`.
 
 ## Deployment
 
@@ -122,7 +123,9 @@ Runtime behaviour that exists for deployment:
   so clients configured with the bare host keep working.
 - Any secret in `pkg/config/file_secrets.go` can be given as `KEY_FILE=/path`. Secrets come
   from the `drexa-backend-secrets` Kubernetes Secret.
-- **Production runs `DEMO_MODE=true`.** `wallet/service/demo_crypto_provider.go` replaces Tatum:
+- **`DEMO_MODE` defaults to `true`, and production runs it.** Real money needs `DEMO_MODE=false`
+  explicitly, and demo mode refuses to start with a live Stripe key or BTC/ETH master private keys.
+  In demo mode `wallet/service/demo_crypto_provider.go` replaces Tatum:
   fake `demo-…` deposit addresses, simulated withdrawals, no keys, no blockchain calls, and the
   crypto webhook route is not registered. With Stripe test keys, every balance is demo money.
   Real crypto = the off-by-default kustomize component `k8s/components/real-crypto`.
@@ -139,7 +142,13 @@ Runtime behaviour that exists for deployment:
 - Balances are `int64` smallest units, and ETH/BNB use wei. So one wallet holds at most ~9.2 ETH.
 - No rate limiting, no idempotency keys, no audit log.
 - Ledger is single-entry (`transactions` rows with balance before/after), not double-entry.
-- P2P amount conversion in `p2pWalletAdapter` uses float math and hard-coded decimals.
+- P2P amounts are float64 (converted with `order.SmallestUnitFactor`, rounded). `CreateOrder` is not
+  one transaction: two concurrent orders can both pass the remaining-amount check and overfill an ad.
+- **Fiat withdrawals complete instantly:** `NullDisbursementService` reports success, so the balance
+  is deducted and nobody is paid; admin approve/reject never sees a pending request. Fine for demo
+  money; wire PayPal (or keep requests pending) before real money.
+- P2P orders settle at creation, so `/p2p/orders/{id}/paid|release|cancel|dispute` and dispute
+  resolution return 409. The frontend still has buttons for that escrow flow.
 
 ## Roadmap status
 

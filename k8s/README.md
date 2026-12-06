@@ -175,9 +175,16 @@ kubectl apply -k k8s                       # in each repo
    E2E_STRIPE_PK=pk_test_... E2E_DEMO=1 go test -tags e2e -count=1 -v ./e2e
    ```
 
-   It covers health, CORS, register/login/refresh/logout, Google token rejection, PIN, order
+   `TestE2E` covers health, CORS, register/login/refresh/logout, Google token rejection, PIN, order
    book + WebSocket, order validation, Stripe test deposit → market buy → limit order + cancel,
    demo crypto deposit/withdrawal, and the frontend pages and bundle.
+
+   `TestEndpoints` (`-run TestEndpoints`) walks every route: auth enforcement (401/403 on
+   each protected and admin route), password change, 2FA login, logout everywhere, PIN,
+   KYC, market data for all pairs, webhooks, wallet, spot orders, crypto, transfer, fiat
+   withdrawals, P2P (amounts checked to the ledger unit), and admin routes. Admin routes run
+   only with `E2E_ADMIN_EMAIL` / `E2E_ADMIN_PASSWORD` for an account whose `role` is `admin`;
+   otherwise they are skipped. It leaves throwaway `e2e-*@example.com` users and demo balances.
 
 ## 9. CI/CD (GitHub Actions, no keys)
 
