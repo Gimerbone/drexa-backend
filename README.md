@@ -6,6 +6,7 @@ a real-time market WebSocket, and a P2P marketplace.
 
 - Architecture, integrations and known gaps: [`CLAUDE.md`](CLAUDE.md)
 - API reference: [`docs/API.md`](docs/API.md)
+- APIs, services and tech stack (both apps + Azure): [`docs/STACK.md`](docs/STACK.md)
 - Azure (AKS) deployment: [`k8s/README.md`](k8s/README.md)
 
 ## Quick start

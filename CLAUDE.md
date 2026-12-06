@@ -84,6 +84,7 @@ contracts/           Hardhat project for P2PEscrow.sol (not used by the running 
 k8s/                 AKS manifests (backend app) + runbook (k8s/README.md)
 k8s/edge/            Traefik values, Let's Encrypt issuer, Ingress for backend AND frontend
 docs/API.md          HTTP/WebSocket API reference
+docs/STACK.md        every API, third-party service and technology used (backend, frontend, Azure)
 e2e/                 black-box end-to-end test of a running deployment (`go test -tags e2e ./e2e`)
 ```
 
